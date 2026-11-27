@@ -164,3 +164,35 @@ def test_matrix_pick_column_priority():
 def test_complexity_nested_select():
     r = complexity.analyze_statement("select * from (select * from (select 1) a) b")
     assert r["subq_depth"] == 2
+
+
+# ---------- Tool 5：check_conformed_facts（2026-11-28 原典校准新增） ----------
+
+def test_conformed_facts_identical():
+    r = tools.check_conformed_facts([
+        {"name": "nc_qty", "table": "dt_nc", "definition": "sum(nc_qty)", "unit": "pcs", "filter": "nc_status=confirm", "time_basis": "ptime"},
+        {"name": "nc_qty", "table": "dt_batch", "definition": "sum(nc_qty)", "unit": "pcs", "filter": "nc_status=confirm", "time_basis": "ptime"},
+    ])
+    assert r["incompatible"] == 0
+    assert r["groups"][0]["identical"] is True
+    assert r["actions"] == []
+
+
+def test_conformed_facts_incompatible_renamed():
+    """mdop 活例：NC 不良率三处同构实现——若过滤条件不同，原典要求 differently named。"""
+    r = tools.check_conformed_facts([
+        {"name": "nc_rate", "table": "dt_batch", "definition": "sum(nc_qty)/batch_qty", "unit": "ratio", "filter": "all", "time_basis": "ptime"},
+        {"name": "nc_rate", "table": "dt_station", "definition": "sum(nc_qty)/batch_qty", "unit": "ratio", "filter": "station_type=10", "time_basis": "ptime"},
+    ])
+    assert r["incompatible"] == 1
+    assert len(r["actions"]) == 1
+    assert "differently named" in r["actions"][0]["action"]
+
+
+def test_conformed_facts_table_filter():
+    r = tools.check_conformed_facts([
+        {"name": "x", "table": "a", "definition": "1"},
+        {"name": "x", "table": "b", "definition": "2"},
+    ], table="a")
+    assert r["groups"][0]["occurrences"] == 1
+    assert r["incompatible"] == 0

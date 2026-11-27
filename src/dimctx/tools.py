@@ -161,3 +161,50 @@ def measure_sql(sql: str) -> Dict:
         "HIGH": "口径严重外置（聚合套聚合/多层子查询/CASE WHEN≥3）——底层模型不合格，应先修模型。",
     }[verdict]
     return {**m, "verdict": verdict, "guidance": guidance}
+
+
+# ---------- Tool 5：check_conformed_facts（2026-11-28 原典校准新增） ----------
+
+def check_conformed_facts(facts: List[Dict], table: str = "") -> Dict:
+    """一致性事实检查（Conformed Facts）——维度一致性之外的第二条轴。
+
+    原典（Kimball Dimensional Modeling Techniques, Conformed Facts）：
+    "If the same measurement appears in separate fact tables, care must be taken
+    to make sure the technical definitions of the facts are identical… If… consistent,
+    the conformed facts should be identically named; but if they are incompatible,
+    they should be differently named."
+
+    Args:
+        facts: 同名度量的各处定义列表，每项 {"name","table","definition","unit","filter","time_basis"}。
+               definition=计算口径文字描述；filter=过滤条件；time_basis=时间口径。
+        table: 可选，只看该表。
+    Returns:
+        grouped: 按度量名分组；对每组判定 identical / incompatible（定义/单位/过滤/时间口径任一不同即不兼容）。
+        actions: 不兼容组的处置建议（原典：differently named）。
+    """
+    grouped: Dict[str, List[Dict]] = {}
+    for f in facts:
+        if table and f.get("table") != table:
+            continue
+        grouped.setdefault(f.get("name", "?"), []).append(f)
+    out_groups, actions = [], []
+    for name, defs in sorted(grouped.items()):
+        keys = ("definition", "unit", "filter", "time_basis")
+        sigs = {tuple((str(d.get(k, "")).strip().lower() for k in keys)) for d in defs}
+        identical = len(sigs) <= 1
+        out_groups.append({"fact": name, "occurrences": len(defs),
+                           "tables": sorted({d.get("table", "") for d in defs}),
+                           "identical": identical,
+                           "definitions": [{k: d.get(k, "") for k in keys} for d in defs]})
+        if not identical:
+            actions.append({
+                "fact": name,
+                "issue": "同名度量在多表定义不一致",
+                "action": "按原典应 differently named（改名以警示 BI 与业务用户），"
+                          "或统一 technical definition 使其 identical",
+                "suggestion": f"{name}_by_" + "_".join(sorted({d.get('table', '') for d in defs}))[:40],
+            })
+    return {"groups": out_groups, "incompatible": sum(1 for g in out_groups if not g["identical"]),
+            "actions": actions,
+            "note": ("一致性维度（conformed dimensions）之外的第二条轴："
+                     "同一度量在多张事实表出现时，技术定义必须完全一致；不兼容则必须改名。")}

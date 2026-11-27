@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0] — 2026-11-28
+
+### 新增
+- `check_conformed_facts` — **一致性事实（Conformed Facts）检查**。原典依据（Kimball Dimensional Modeling Techniques）：同一度量出现在多张事实表时，技术定义必须 identical；一致则同名，**不兼容则必须 differently named**。此前整条线只覆盖了一致性维度（conformed dimensions），本工具补上第二条一致性轴。
+
+### 依据
+- 本仓原典校准扫描发现的概念遗漏（2026-11-28）：一致性维度 ≠ 一致性事实，两者共同构成总线架构的双一致性。
+
 ## [0.1.0] — 2026-11-27
 
 首个版本。

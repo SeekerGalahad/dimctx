@@ -80,6 +80,16 @@ def build_server():
         return json.dumps(tools.bus_matrix(table=table, dim=dim), ensure_ascii=False)
 
     @mcp.tool()
+    def check_conformed_facts(facts: list, table: str = "") -> str:
+        """一致性事实检查：同名度量在多张事实表出现时，定义/单位/过滤/时间口径必须完全一致；不兼容则按原典须改名。
+
+        Args:
+            facts: 各处定义列表，每项 {"name","table","definition","unit","filter","time_basis"}。
+            table: 可选，只看该表。
+        """
+        return json.dumps(tools.check_conformed_facts(facts=facts, table=table), ensure_ascii=False)
+
+    @mcp.tool()
     def measure_sql(sql: str = "") -> str:
         """度量下游取数复杂度（CASE WHEN / JOIN 深度 / 子查询层数 / 聚合套聚合）。
 
