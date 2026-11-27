@@ -12,8 +12,13 @@ jobs:
         python-version: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@v5
       - name: Install
-        run: uv pip install --system --with pytest --with pydantic -e .
+        # 判例（2026-11-28）：此前写作 `uv pip install --system --with pytest …`——`--with` 是 uv run/uvx 的参数，
+        # uv pip install 不认，CI 自首次推送起从未跑成；且未装矩阵指定的解释器，两个 job 实际同版本。
+        run: uv pip install --system -e ".[dev]"
       - name: Test
         run: python -m pytest tests/ -q
