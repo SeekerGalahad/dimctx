@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.3.0] — 2026-11-28
+
+### 新增
+- `analyze_table` 新增 `upsert_check`：**事实表用了可更新键模型（Doris `UNIQUE` / `PRIMARY KEY`）时的类型债检查**。只看键外的业务时间列（排除审计列/分区列/键列），四态：`accumulating_snapshot`（有起止里程碑对，更新合法）/ `periodic_snapshot`（业务时间列全在键内，按键重写通常是幂等重算）/ `type_debt_risk`（其余——若行是事务粒度事件，同键重写会无声明地抹掉历史；同时写入 `signals`）/ `out_of_scope`（贴源/汇总/维度/系统表，不作判定）。图谱表与 CREATE TABLE 文本两种输入都支持。
+- `DIMCTX_CANON_DIR` / `DIMCTX_ANALYSIS_DIR` 支持**多个目录**（`os.pathsep` 分隔），`md/` 与派生目录不必再分两次配置；经软链重复到达的同一文件只收一次。
+- `analyze_table` 输出新增 `scd_why`（判定依据与命中的列）。
+
+### 变更
+- **SCD 判定改按原典 Type 2 三列签名**：row effective date / row expiration date / current row indicator。旧判据「列名带 `_v2/_prev/_old/_history` 即 SCD2」是命名习惯而非原典签名，已废弃。
+- SCD 只对**维度表**判定；事实表返回「不适用」——否则累积快照的起止里程碑会被误判成 SCD2。
+
+### 修复
+- MCP 握手的 `serverInfo.version` 此前为空，现回填包版本（mcp 2.x 的 `MCPServer` 收 `version=`；1.x 的 `FastMCP` 不收，写在其低层 `Server` 上——1.30 / 2.3 双代实测）。
+- **单行 DDL 只解析出第一列**：解析器按「行」取列定义，整段写成一行时 5 列丢 4 列（旧测试用例正是单行，因此空过）。改为非贪婪取括号体 + 按顶层逗号切分，单行与多行 DDL 同样对待。
+- `canon_refs` 的 SCD 查询分支此前比较的是 `'type2'`（判定函数从不返回该值），一直是死代码。
+- frontmatter 值两侧成对的引号会被原样带进标题/日期，现已去掉。
+
+### 依据
+- Kimball Dimensional Modeling Techniques："the accumulating fact table row is revisited and updated. This consistent updating… is **unique among the three types** of fact tables"；累积快照判据 "a date foreign key for each critical milestone"；Type 2 需 "1) row effective date… 2) row expiration date… 3) current row indicator"。
+- 真实工程图谱对拍（以人工逐表重判为真值）：4 张确定的累积快照零误报；12 张「upsert 但无里程碑」类型债中 11 张命中，另 1 张因角色分类器判成维而未运行检查（已知的列特征歧义）。
+
 ## [0.2.0] — 2026-11-28
 
 ### 新增

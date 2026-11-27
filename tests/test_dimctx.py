@@ -14,10 +14,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MOD = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(MOD, "src"))
 
-from dimctx.core import complexity, matrix  # noqa: E402
-from dimctx import tools  # noqa: E402
+from dimctx.core import complexity, detector, matrix, profiler  # noqa: E402
+from dimctx import server, tools  # noqa: E402
 
-ATLAS = os.path.join(MOD, "..", "..", "docs", "大数据", "数据模型研读", "00_工程表图谱.json")
+# 图谱是可选依赖：CI 没有图谱 → 相关用例跳过；本地设 DIMCTX_TEST_ATLAS 指向图谱即可全跑
+ATLAS = (os.environ.get("DIMCTX_TEST_ATLAS")
+         or os.path.join(MOD, "..", "..", "docs", "大数据", "数据模型研读", "00_工程表图谱.json"))
 
 
 @pytest.fixture(autouse=True)
@@ -196,3 +198,152 @@ def test_conformed_facts_table_filter():
     ], table="a")
     assert r["groups"][0]["occurrences"] == 1
     assert r["incompatible"] == 0
+
+
+# ---------- 0.3.0：search_canon 多目录 / frontmatter 去引号 ----------
+
+def test_search_canon_multiple_dirs(tmp_path, monkeypatch):
+    a, b, ghost = tmp_path / "a", tmp_path / "b", tmp_path / "ghost"
+    a.mkdir()
+    b.mkdir()
+    (a / "scd.md").write_text(
+        "---\ntitle: 'Slowly Changing Dimensions: Type 2'\ndate: '2008-08'\n---\n"
+        "Slowly changing dimensions Type 2 uses a validity window and surrogate keys.\n", encoding="utf-8")
+    (b / "matrix.md").write_text('---\ntitle: "Bus Matrix"\n---\nBus matrix conformed dimensions.\n',
+                                 encoding="utf-8")
+    monkeypatch.setenv("DIMCTX_CANON_DIR", os.pathsep.join([str(a), str(b), str(ghost)]))
+    tools._INDEX = None
+    try:
+        assert tools.get_index().N == 2                      # 两个目录各一篇；不存在的目录被忽略
+        hit = tools.search_canon("bus matrix conformed", 3)["hits"][0]
+        assert hit["title"] == "Bus Matrix"                   # frontmatter 值两侧的引号已去掉
+        scd = tools.search_canon("slowly changing type 2", 3)["hits"][0]
+        assert scd["title"] == "Slowly Changing Dimensions: Type 2" and scd["date"] == "2008-08"
+    finally:
+        tools._INDEX = None
+
+
+# ---------- 0.3.0：握手版本号 + 协议冒烟 ----------
+
+def test_serverinfo_version_and_tools():
+    import asyncio
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    async def run():
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": os.path.join(MOD, "src")}
+        params = StdioServerParameters(command=sys.executable, args=["-m", "dimctx.server"], env=env)
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                init = await session.initialize()
+                info = getattr(init, "server_info", None) or init.serverInfo   # 字段名 snake_case，serverInfo 是序列化别名
+                return info, sorted(t.name for t in (await session.list_tools()).tools)
+
+    info, names = asyncio.run(run())
+    assert info.name == "dimctx"
+    assert info.version == server._version() and info.version, "握手版本号应等于已安装包的元数据版本"
+    assert names == ["analyze_table", "bus_matrix", "check_conformed_facts", "measure_sql", "search_canon"]
+
+
+# ---------- 0.3.0：SCD 按原典三列签名判定 ----------
+
+def _profile(cols):
+    typ = lambda c: "datetime" if c.endswith(("_date", "_time", "_at")) else "varchar(64)"  # noqa: E731
+    return profiler.profile_table("t", {c: {"type": typ(c), "comment": ""} for c in cols})
+
+
+def test_detect_scd_type2_canon_signature():
+    """原典 Type 2 三列：row effective date / row expiration date / current row indicator。"""
+    p = _profile(["customer_id", "customer_name", "segment", "region", "effective_date", "expiration_date", "is_current"])
+    r = detector.detect_scd(p, {c: {} for c in p["columns_order"]}, role="dimension")
+    assert r["scd"] == "SCD2"
+    assert r["columns"] == {"effective": ["effective_date"], "expiration": ["expiration_date"], "current": ["is_current"]}
+
+
+def test_detect_scd_old_heuristic_retired():
+    """旧判据「列名带 _v2/_prev/_old/_history 即 SCD2」是命名习惯，不是原典签名。"""
+    p = _profile(["customer_id", "customer_name", "segment", "region", "price_v2", "note_old"])
+    assert detector.detect_scd(p, {}, role="dimension")["scd"] != "SCD2"
+
+
+def test_detect_scd_not_for_fact_tables():
+    """累积快照的起止里程碑不是 SCD2——SCD 是维度概念。"""
+    r = detector.detect_scd(_profile(["order_no", "amount", "start_time", "end_time"]), {}, role="fact")
+    assert r["scd"] == "不适用"
+
+
+# ---------- 0.3.0：事实表的可更新键模型（类型债检查） ----------
+
+def test_upsert_risk_three_verdicts():
+    p = _profile(["batch_no", "qty", "product_date", "start_time", "end_time", "etl_time"])
+    assert detector.upsert_risk(p, "UNIQUE", ["batch_no"], "RANGE(product_date)")["verdict"] == "accumulating_snapshot"
+    p = _profile(["batch_no", "param_code", "value", "event_time"])
+    r = detector.upsert_risk(p, "UNIQUE", ["batch_no", "param_code"], "")
+    assert r["verdict"] == "type_debt_risk" and r["business_time_cols"] == ["event_time"]
+    p = _profile(["stat_date", "line_code", "qty"])
+    assert detector.upsert_risk(p, "PRIMARY", ["stat_date", "line_code"], "RANGE(stat_date)")["verdict"] == "periodic_snapshot"
+
+
+def test_upsert_risk_scope_and_model():
+    p = _profile(["batch_no", "value", "event_time"])
+    assert detector.upsert_risk(p, "DUPLICATE", ["batch_no"], "") is None      # 不可更新键模型：不输出
+    assert detector.upsert_risk(p, None, [], "") is None                       # 键模型未知：不输出
+    assert detector.upsert_risk(p, "UNIQUE", ["batch_no"], "", "ods_param", "ODS 贴源")["verdict"] == "out_of_scope"
+    assert detector.upsert_risk(p, "UNIQUE", ["batch_no"], "", "dws_batch_day")["verdict"] == "out_of_scope"
+
+
+_DDL_TXN = ("CREATE TABLE dt_param (batch_no varchar(64), param_code varchar(32), param_value decimal(24,6), "
+            "inspection_time datetime, etl_time datetime) ENGINE=OLAP UNIQUE KEY(batch_no, param_code) "
+            "DISTRIBUTED BY HASH(batch_no) BUCKETS 4")
+
+
+def test_parse_ddl_single_line_keeps_all_columns():
+    """判例：按行取列定义时，单行 DDL 只剩第一列（5 列丢 4 列），旧用例因此空过。"""
+    assert list(tools._parse_ddl(_DDL_TXN)) == ["batch_no", "param_code", "param_value", "inspection_time", "etl_time"]
+    assert tools._ddl_meta(_DDL_TXN) == {"model": "UNIQUE", "keys": ["batch_no", "param_code"], "partition": ""}
+
+
+def test_analyze_table_ddl_upsert_risk():
+    r = tools.analyze_table(ddl=_DDL_TXN)
+    assert r["role"] == "fact" and r["upsert_check"]["verdict"] == "type_debt_risk", r
+    assert any("类型债风险" in s for s in r["signals"]) and r["scd_hint"] == "不适用"
+
+
+def test_analyze_table_ddl_duplicate_key_not_flagged():
+    r = tools.analyze_table(ddl=_DDL_TXN.replace("UNIQUE KEY", "DUPLICATE KEY"))
+    assert r["role"] == "fact" and "upsert_check" not in r
+
+
+# ---------- 0.3.0：真实图谱对拍（以 11 号人工重判为真值） ----------
+
+@pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
+@pytest.mark.parametrize("table", ["dt_batch", "mdop_dt_batch", "dt_batch_v2", "dt_batch_time"])
+def test_upsert_check_sure_accumulating_snapshots(table):
+    """人工重判=确定的累积快照（键外有起止里程碑对）→ 不得误报。"""
+    assert tools.analyze_table(table=table)["upsert_check"]["verdict"] == "accumulating_snapshot"
+
+
+@pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
+def test_upsert_check_flags_type_debt_tables():
+    """人工重判=12 张「upsert 但无里程碑」类型债：凡被分类器判为事实表的必须全部命中。"""
+    debt = ["dt_param", "dt_param_prod", "mdop_dt_param", "dt_iot_param", "mdop_dt_iot_param", "dt_nc", "mdop_dt_nc",
+            "dt_iqc_param", "mdop_dt_iqc_param_v2", "mdop_dt_ipqc_param", "mdop_dt_iqc_lot_status_new",
+            "mdop_dt_material_trace_batch"]
+    flagged, skipped = [], []
+    for t in debt:
+        r = tools.analyze_table(table=t)
+        if r["role"] != "fact":
+            skipped.append(t)           # 分类器判成维（C13 已知的列特征歧义）：检查不运行
+            continue
+        assert r["upsert_check"]["verdict"] == "type_debt_risk", (t, r)
+        assert any("类型债风险" in s for s in r["signals"]), t
+        flagged.append(t)
+    assert len(flagged) >= 11 and len(skipped) <= 1, (flagged, skipped)
+
+
+@pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
+def test_upsert_check_scope_and_non_updatable():
+    assert "upsert_check" not in tools.analyze_table(table="dt_trace_batch")               # DUPLICATE：不可更新
+    assert "upsert_check" not in tools.analyze_table(table="dim_pub_factory_model_wide")   # 维表
+    assert tools.analyze_table(table="ods_pe_batch")["upsert_check"]["verdict"] == "out_of_scope"                  # 贴源
+    assert tools.analyze_table(table="dws_iot_param_batch_result")["upsert_check"]["verdict"] == "out_of_scope"     # 汇总

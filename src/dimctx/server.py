@@ -21,12 +21,26 @@ def _mcp_available() -> bool:
         return False
 
 
+def _version() -> str:
+    """包版本，用于 MCP 握手里的 serverInfo.version。
+
+    取自已安装的包元数据；源码目录直跑而未安装时取不到，返回空串（不影响任何功能）。
+    """
+    try:
+        from importlib.metadata import version
+        return version("dimctx")
+    except Exception:
+        return ""
+
+
 def _make_server():
     """同时支持 mcp 1.x（FastMCP）与 2.x（MCPServer）。
 
     判例（2026-11-27 实测）：mcp 2.x 把 FastMCP 改名 MCPServer，且 1.x 的
     `mcp.server.fastmcp` 在 2.x 会**故意抛 ModuleNotFoundError** 并提示迁移——
     故必须按版本探测而不是 try/except ImportError 兜底（后者会被该异常击穿）。
+    版本号（2026-11-28 实测 mcp 1.30 / 2.3）：2.x 的 MCPServer 收 version= 参数；
+    1.x 的 FastMCP 不收（TypeError），须写在其低层 Server 的 version 属性上。
     """
     major = 1
     try:
@@ -38,11 +52,16 @@ def _make_server():
             major = 2
         except Exception:
             major = 1
+    ver = _version()
     if major >= 2:
         from mcp.server.mcpserver import MCPServer
-        return MCPServer("dimctx")
+        return MCPServer("dimctx", version=ver)
     from mcp.server.fastmcp import FastMCP
-    return FastMCP("dimctx")
+    srv = FastMCP("dimctx")
+    low = getattr(srv, "_mcp_server", None)
+    if ver and low is not None:
+        low.version = ver
+    return srv
 
 
 def build_server():

@@ -85,31 +85,52 @@ def _snippet(text: str, q: List[str], width: int = 160) -> str:
     return text[start:start + width].replace("\n", " ").strip()
 
 
+def split_dirs(spec: Optional[str]) -> List[str]:
+    """把环境变量的目录说明拆成目录列表。
+
+    多个目录用 os.pathsep 分隔（macOS/Linux 为 ':'，Windows 为 ';'），顺序即加载顺序；
+    空项与不存在的目录静默忽略——语料是可选配置，配错不应让服务起不来。
+    """
+    return [d for d in (x.strip() for x in (spec or "").split(os.pathsep)) if d and os.path.isdir(d)]
+
+
+def _unquote(v: str) -> str:
+    """frontmatter 值两侧成对的一层引号去掉（title: 'Foo: bar' 是 YAML 的常见写法）。"""
+    return v[1:-1].strip() if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"" else v
+
+
 def load_corpus(canon_dir: str, analysis_dir: Optional[str] = None) -> List[Dict]:
-    """从用户自备目录加载 markdown。canon_dir 为空/不存在 → 返回空（不报错，服务照常）。"""
+    """从用户自备目录加载 markdown（每个目录只读一层、只认 .md）。
+
+    canon_dir / analysis_dir 均可含多个目录（见 split_dirs）；为空或全不存在 → 返回空（不报错，服务照常）。
+    """
     docs: List[Dict] = []
-    for src, d in (("canon", canon_dir), ("analysis", analysis_dir)):
-        if not d or not os.path.isdir(d):
-            continue
-        for fn in sorted(os.listdir(d)):
-            if not fn.endswith(".md"):
-                continue
-            p = os.path.join(d, fn)
-            try:
-                text = open(p, encoding="utf-8").read()
-            except OSError:
-                continue
-            fm = {}
-            if text.startswith("---"):
-                parts = text.split("---", 2)
-                if len(parts) >= 3:
-                    for line in parts[1].splitlines():
-                        if ":" in line:
-                            k, v = line.split(":", 1)
-                            fm[k.strip()] = v.strip()
-                    text = parts[2]
-            docs.append({"title": fm.get("title", fn[:-3]), "url": fm.get("url", ""),
-                         "date": fm.get("date", ""), "source": src, "text": text})
+    seen = set()
+    for src, spec in (("canon", canon_dir), ("analysis", analysis_dir)):
+        for d in split_dirs(spec):
+            for fn in sorted(os.listdir(d)):
+                if not fn.endswith(".md"):
+                    continue
+                p = os.path.join(d, fn)
+                real = os.path.realpath(p)
+                if real in seen:      # 经软链/重复配置到达的同一文件只收一次，免得在 BM25 里加倍
+                    continue
+                try:
+                    text = open(p, encoding="utf-8").read()
+                except OSError:
+                    continue
+                seen.add(real)
+                fm = {}
+                if text.startswith("---"):
+                    parts = text.split("---", 2)
+                    if len(parts) >= 3:
+                        for line in parts[1].splitlines():
+                            if ":" in line:
+                                k, v = line.split(":", 1)
+                                fm[k.strip()] = _unquote(v.strip())
+                        text = parts[2]
+                docs.append({"title": fm.get("title", fn[:-3]), "url": fm.get("url", ""),
+                             "date": fm.get("date", ""), "source": src, "text": text})
     return docs
 
 

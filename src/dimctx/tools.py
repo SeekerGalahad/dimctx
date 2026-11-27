@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""tools——四个 MCP tool 的实现（纯逻辑，便于单测；server.py 仅做协议封装）。"""
+"""tools——五个 MCP tool 的实现（纯逻辑，便于单测；server.py 仅做协议封装）。"""
 
 import os
 import re
@@ -24,6 +24,7 @@ def _atlas_path() -> Optional[str]:
 
 
 def _canon_dir() -> str:
+    """DIMCTX_CANON_DIR：一个或多个目录（os.pathsep 分隔），见 canon.split_dirs。"""
     return os.environ.get("DIMCTX_CANON_DIR", "")
 
 
@@ -47,24 +48,55 @@ _DDL_COL = re.compile(r"^\s*`?([A-Za-z_][\w]*)`?\s+([A-Za-z]+(?:\([\d,\s]+\))?)"
 _DDL_SKIP = {"CREATE", "TABLE", "PRIMARY", "KEY", "UNIQUE", "INDEX", "DUPLICATE",
              "AGGREGATE", "DISTRIBUTED", "PROPERTIES", "PARTITION", "BUCKETS",
              "ENGINE", "COMMENT", "DEFAULT", "NULL", "NOT", "ASYNC", "WRITE",
-             "ENABLE", "DYNAMIC", "REPLICATION", "STORAGE", "MEDIUM", "HASH", "RANGE"}
+             "ENABLE", "DYNAMIC", "REPLICATION", "STORAGE", "MEDIUM", "HASH", "RANGE",
+             "CONSTRAINT", "FOREIGN", "CHECK", "EXCLUDE", "LIKE"}
+
+
+def _split_top(body: str) -> List[str]:
+    """按不在括号/引号内的逗号切分列定义（decimal(18,6)、COMMENT 'a,b' 不会被切开）。"""
+    out, buf, depth, quote = [], [], 0, ""
+    for ch in body:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+            buf.append(ch)
+        elif ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth = max(depth - 1, 0)
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            out.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if "".join(buf).strip():
+        out.append("".join(buf))
+    return out
 
 
 def _parse_ddl(ddl: str) -> Dict[str, Dict]:
-    """解析 CREATE TABLE：优先「行首反引号/标识符 + 类型」，跳过键/属性行。
+    """解析 CREATE TABLE 的列：抠出括号体 → 按顶层逗号切分 → 每项认「标识符 + 类型」，约束项跳过。
 
     判例：初版把 DUPLICATE KEY(...) 里的 batch_no 当列、并把 DISTRIBUTED 当类型，
-    导致列集污染 → 画像失真。修法=只认括号内「行首」列定义且名字不在保留字表。
+    导致列集污染 → 画像失真。修法=只取括号体，名字在保留字表里的项不要。
+    判例（2026-11-28）：按「行」取列定义时，单行 DDL 整段只有一行，5 列只解析出第一列
+    （现有测试的 DDL 正是单行，用例因此空过）；且括号体用贪婪量词会把 KEY 子句吞进来。
+    修法=非贪婪取括号体 + 按顶层逗号切分，单行与多行 DDL 同样对待。
     """
     cols = {}
     body = ddl
-    m = re.search(r"\bCREATE\s+TABLE[^(]*\((.*)\)\s*(?:ENGINE|DUPLICATE|UNIQUE|AGGREGATE|DISTRIBUTED|PROPERTIES|$)",
+    m = re.search(r"\bCREATE\s+TABLE[^(]*\((.*?)\)\s*"
+                  r"(?:ENGINE|DUPLICATE|UNIQUE|AGGREGATE|PRIMARY\s+KEY|DISTRIBUTED|PROPERTIES|PARTITION\b|COMMENT|CLUSTER|$)",
                   ddl, re.S | re.I)
     if m:
         body = m.group(1)
-    for line in body.splitlines():
-        s = line.strip().rstrip(",")
-        mm = re.match(r"^`?([A-Za-z_][\w]*)`?\s+([A-Za-z]+(?:\s*varying)?(?:\s*\([\d,\s]+\))?)", s)
+    for item in _split_top(body):
+        mm = re.match(r"^\s*`?([A-Za-z_][\w]*)`?\s+([A-Za-z]+(?:\s+varying)?(?:\s*\([\d,\s]+\))?)", item)
         if not mm:
             continue
         name, typ = mm.group(1), mm.group(2)
@@ -79,22 +111,31 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
     atlas_p = _atlas_path()
     atlas = matrix.load_atlas(atlas_p) if atlas_p else None
     columns: Dict[str, Dict] = {}
+    meta: Dict = {}
     name = table
 
     if atlas and table and table in atlas["tables"]:
         columns = atlas["tables"][table].get("columns") or {}
+        meta = {"model": atlas["tables"][table].get("model"),
+                "keys": atlas["tables"][table].get("keys"),
+                "partition": atlas["tables"][table].get("partition"),
+                "layer": atlas["tables"][table].get("layer") or ""}
     elif ddl:
         columns = _parse_ddl(ddl)
+        meta = _ddl_meta(ddl)
         name = table or "(inline ddl)"
     if not columns:
-        return {"role": "unknown", "grain": [], "scd_hint": "", "bus_matrix_cell": "",
-                "canon_refs": [], "confidence": 0.0,
+        return {"role": "unknown", "grain": [], "scd_hint": "",
+                "bus_matrix_cell": "", "canon_refs": [], "confidence": 0.0,
                 "signals": ["未找到表（既非图谱表也无 DDL）"]}
 
     p = profiler.profile_table(name, columns)
     role = detector.classify_role(p)
     grain = detector.guess_grain(p, role["role"])
-    scd = detector.detect_scd(p, columns)
+    scd = detector.detect_scd(p, columns, role["role"])
+    upsert = (detector.upsert_risk(p, meta.get("model"), meta.get("keys"), meta.get("partition"),
+                                   name, meta.get("layer"))
+              if role["role"] == "fact" else None)
 
     cell = ""
     if atlas and name in (atlas.get("tables") or {}):
@@ -105,14 +146,51 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
     idx = get_index()
     refs: List[str] = []
     if idx.N:
-        q = f"{'SCD slowly changing dimension' if scd.get('scd') == 'type2' else 'dimensional modeling grain'} {role['role']}"
+        if scd.get("scd") == "SCD2":
+            q = "slowly changing dimension Type 2 row effective date expiration date"
+        elif upsert and upsert["verdict"] == "type_debt_risk":
+            q = "accumulating snapshot transaction fact table grain revisited updated"
+        else:
+            q = f"dimensional modeling grain {role['role']}"
         refs = [h["url"] or h["title"] for h in idx.search(q, 3)]
 
     conf = min(1.0, abs(role["fact_score"] - role["dim_score"]) / 4.0)
-    return {"role": role["role"], "grain": grain,
-            "scd_hint": scd.get("scd", ""), "bus_matrix_cell": cell,
-            "canon_refs": refs, "confidence": round(conf, 2),
-            "signals": role.get("signals", [])}
+    out = {"role": role["role"], "grain": grain,
+           "scd_hint": scd.get("scd", ""), "scd_why": scd.get("why", ""),
+           "bus_matrix_cell": cell,
+           "canon_refs": refs, "confidence": round(conf, 2)}
+    signals = list(role.get("signals", []))
+    if upsert:
+        out["upsert_check"] = upsert
+        if upsert["verdict"] == "type_debt_risk":
+            signals.append(f"⚠ 类型债风险：可更新键模型 {upsert['key_model']}，键外无起止里程碑对")
+    out["signals"] = signals
+    return out
+
+
+_DDL_MODEL = re.compile(r"\b(UNIQUE|DUPLICATE|AGGREGATE)\s+KEY\s*\(([^)]*)\)", re.I)
+_DDL_PK = re.compile(r"\bPRIMARY\s+KEY\s*\(([^)]*)\)", re.I)
+_DDL_PARTITION = re.compile(r"\bPARTITION\s+BY\s+\w+\s*\(\s*`?(\w+)`?\s*\)", re.I)
+
+
+def _ddl_meta(ddl: str) -> Dict:
+    """从 CREATE TABLE 取键模型 / 键列 / 分区列（Doris 口径）。
+
+    Doris 的 KEY(..) 紧跟括号、中间没有索引名；PRIMARY KEY 只在 ENGINE=OLAP 时才算 Doris 主键模型
+    （普通 MySQL 的 PRIMARY KEY 约束不是这里说的「同键重写」语义）。取不到 → {}（检查不输出）。
+    """
+    m = _DDL_MODEL.search(ddl)
+    if m:
+        model, keys = m.group(1).upper(), m.group(2)
+    else:
+        pk = _DDL_PK.search(ddl)
+        if not (pk and re.search(r"ENGINE\s*=\s*OLAP", ddl, re.I)):
+            return {}
+        model, keys = "PRIMARY", pk.group(1)
+    part = _DDL_PARTITION.search(ddl)
+    return {"model": model,
+            "keys": [k.strip().strip("`") for k in keys.split(",") if k.strip()],
+            "partition": f"({part.group(1)})" if part else ""}
 
 
 # ---------- Tool 2：search_canon ----------
@@ -120,7 +198,8 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
 def search_canon(query: str, limit: int = 5) -> Dict:
     idx = get_index()
     if not idx.N:
-        return {"hits": [], "note": "语料未配置：设置 DIMCTX_CANON_DIR 指向自备 markdown 目录（本项目不分发原典内容）"}
+        return {"hits": [], "note": "语料未配置：设置 DIMCTX_CANON_DIR 指向自备 markdown 目录"
+                                     "（多个目录用 os.pathsep 分隔；本项目不分发原典内容）"}
     return {"hits": idx.search(query, max(1, min(limit, 20))), "note": ""}
 
 

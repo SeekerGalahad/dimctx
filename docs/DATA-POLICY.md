@@ -11,8 +11,8 @@ dimctx 是**纯本地** MCP server。本政策说明它接触什么数据、不�
 ## 2. 语料由用户自备
 
 ```bash
-export DIMCTX_CANON_DIR=/path/to/your/markdown    # 你的语料目录（frontmatter: title/url/date）
-export DIMCTX_ANALYSIS_DIR=/path/to/your/notes    # 可选：你自己的分析笔记
+export DIMCTX_CANON_DIR=/path/to/your/markdown    # 你的语料目录（frontmatter: title/url/date；多个目录用 os.pathsep 分隔）
+export DIMCTX_ANALYSIS_DIR=/path/to/your/notes    # 可选：你自己的分析笔记（同样可多目录）
 export DIMCTX_ATLAS=/path/to/atlas.json           # 可选：工程表图谱
 ```
 

@@ -14,18 +14,29 @@ AI 写 SQL/DDL 时会瞎编建模决策：分不清事实和维度、猜不准�
 
 | 工具 | 作用 |
 |---|---|
-| `analyze_table` | 判定表角色（fact/dimension）、粒度键、SCD 建议、总线矩阵格值 |
-| `search_canon` | 检索**你自备**的建模语料（本地 markdown） |
+| `analyze_table` | 判定表角色（fact/dimension）、粒度键、SCD 建议（按原典 Type 2 三列签名）、总线矩阵格值；事实表用了可更新键模型时附类型债检查（见下） |
+| `search_canon` | 检索**你自备**的建模语料（本地 markdown，可配多个目录） |
 | `bus_matrix` | 总线矩阵查询（单表格值 / 单维度实现 / 全库概览） |
 | `measure_sql` | 度量下游取数复杂度（CASE WHEN / JOIN 深度 / 子查询 / 聚合嵌套） |
 | `check_conformed_facts` | **一致性事实检查**：同名度量在多张事实表出现时，定义/单位/过滤/时间口径必须完全一致；不兼容则按原典须改名 |
+
+`analyze_table` 遇到「事实表 + 可更新键模型（Doris `UNIQUE` / `PRIMARY KEY`）」时多给一项 `upsert_check`。
+原典：三型事实表里只有累积快照的行应被更新，判据是每个关键里程碑有一个日期外键——所以只看**键外的业务时间列**：
+
+| verdict | 含义 |
+|---|---|
+| `accumulating_snapshot` | 有起止里程碑对 → 行随流程改写属合法更新 |
+| `periodic_snapshot` | 业务时间列全在键内 → 按键重写通常只是幂等重算 |
+| `type_debt_risk` | 其余 → 若行是事务粒度事件，同键重写会无声明地抹掉历史（同时写入 `signals`） |
+| `out_of_scope` | 贴源 / 汇总 / 维度 / 系统表（按图谱 `layer` 关键字或表名前缀）→ 不作类型判定 |
 
 ## 三步接入
 
 ```bash
 # 1) 配置（可选，缺省也能跑：只是语料检索为空）
 export DIMCTX_ATLAS=/path/to/atlas.json      # 工程表图谱（可选）
-export DIMCTX_CANON_DIR=/path/to/markdown    # 你自备的建模语料（可选）
+export DIMCTX_CANON_DIR=/path/to/markdown    # 你自备的建模语料（可选；多个目录用 os.pathsep 分隔：macOS/Linux ':'，Windows ';'）
+export DIMCTX_ANALYSIS_DIR=/path/to/notes    # 你自己的分析笔记（可选；同样可多目录，结果以 source 字段区分）
 
 # 2) 在 IDE 的 MCP 配置里加一条
 #    VS Code (mcp.json) / Cursor (.cursor/mcp.json) / Continue (config.yaml)
@@ -44,7 +55,9 @@ export DIMCTX_CANON_DIR=/path/to/markdown    # 你自备的建模语料（可选
 ## 开发
 
 ```bash
-uv run --with pytest --with pydantic python -m pytest tests/ -q   # 19 passed
+uv run --with pytest --with pydantic python -m pytest tests/ -q       # 24 passed, 14 skipped（图谱相关用例跳过）
+# 有工程表图谱时可全跑：
+DIMCTX_TEST_ATLAS=/path/to/atlas.json uv run --with pytest --with pydantic python -m pytest tests/ -q   # 38 passed
 ```
 
 ## 许可

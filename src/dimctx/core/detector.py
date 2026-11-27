@@ -137,18 +137,102 @@ def _all_cols(p: Dict[str, Any]) -> List[str]:
     return out
 
 
-def detect_scd(p: Dict[str, Any], columns: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """D3：SCD 类型建议（变更列探测）。"""
-    cols = {c.lower() for c in columns}
-    has_update = bool({"update_time", "updated_at"} & cols)
-    has_history = any(re.search(r"(_v\d+|_prev|_old|_history)", c, re.I) for c in columns)
-    if has_history:
-        scd, why = "SCD2", "存在历史版本列（_v2/_prev/_history 族）"
-    elif has_update and p["desc_ratio"] >= 0.08:
-        scd, why = "SCD1", "有 update 时间且描述列丰富（属性就地覆盖形态）"
-    else:
-        scd, why = "未判定", "变更列特征不足，人工定"
-    return {"scd": scd, "why": why}
+# D3：SCD 类型——按原典 Type 2 三列签名判定（2026-11-28 改；旧判据「列名含 _v2/_prev/_old/_history」
+# 是命名习惯而非原典签名，已废弃）。原典（Kimball Dimensional Modeling Techniques, Type 2: Add New Row）：
+#   1) row effective date   2) row expiration date   3) current row indicator
+_SCD2_EFFECTIVE = re.compile(r"effective|valid_from|validity_start|valid_start|(^|_)(start|begin)(_|$)", re.I)
+_SCD2_EXPIRE = re.compile(r"expir|valid_to|valid_until|validity_end|valid_end|(^|_)(end|until|thru)(_|$)", re.I)
+_SCD2_CURRENT = re.compile(
+    r"^(is_)?current(_(row|flag|ind|indicator|record|version|yn))?(_flag|_ind|_indicator)?$"
+    r"|^current_yn$|^row_current(_flag|_ind)?$"
+    r"|^(is_)?(latest|active)(_row)?(_flag|_ind|_indicator)?$", re.I)
+_TEMPORAL_TYPE = re.compile(r"^(date|datetime|timestamp|time)", re.I)
+
+
+def _is_temporal(name: str, meta: Dict[str, Any], time_cols: set) -> bool:
+    """列名像时间（画像词表）或类型是日期时间——生效/失效列只在这里面找，免得 start_station 之类混入。"""
+    return name in time_cols or bool(_TEMPORAL_TYPE.match((meta or {}).get("type", "") or ""))
+
+
+def detect_scd(p: Dict[str, Any], columns: Dict[str, Dict[str, Any]],
+               role: Optional[str] = None) -> Dict[str, Any]:
+    """D3：SCD 类型判定（只对维度表；按原典 Type 2 三列签名）。
+
+    role="fact" 时判「不适用」——SCD 是维度概念；事实表的行改写属累积快照（合法）或类型债
+    （见 upsert_risk），拿生效/失效列去套会把累积快照的里程碑误判成 SCD2。
+    """
+    if role == "fact":
+        return {"scd": "不适用", "why": "SCD 是维度概念；事实表的行改写请看 upsert_check（累积快照/周期快照/类型债）"}
+    time_cols = set(p.get("time_cols", []))
+    cols = list(columns)
+    temporal = [c for c in cols if _is_temporal(c, columns.get(c) or {}, time_cols)]
+    eff = [c for c in temporal if _SCD2_EFFECTIVE.search(c)]
+    exp = [c for c in temporal if _SCD2_EXPIRE.search(c)]
+    cur = [c for c in cols if _SCD2_CURRENT.match(c)]
+    if eff and exp:
+        got = f"生效 {eff[0]}、失效 {exp[0]}"
+        got += f"、当前行标志 {cur[0]}" if cur else "（无当前行标志列，当前行可由失效日期推断）"
+        return {"scd": "SCD2", "why": f"命中原典 Type 2 签名：{got}",
+                "columns": {"effective": eff, "expiration": exp, "current": cur}}
+    if cur:
+        return {"scd": "未判定", "why": f"只有当前行标志列 {cur[0]}，缺生效/失效日期——Type 2 须三列齐备"}
+    lower = {c.lower() for c in cols}
+    if {"update_time", "updated_at"} & lower and p["desc_ratio"] >= 0.08:
+        return {"scd": "SCD1", "why": "有 update 时间且描述列丰富（属性就地覆盖形态）"}
+    return {"scd": "未判定", "why": "变更列特征不足，人工定"}
+
+
+# 事实表的可更新键模型检查（2026-11-28）。原典（Kimball Dimensional Modeling Techniques）：
+#   "the accumulating fact table row is revisited and updated. This consistent updating… is unique among
+#    the three types of fact tables"；累积快照的判据是 "a date foreign key for each critical milestone"。
+_UPDATABLE_MODELS = {"UNIQUE", "PRIMARY"}   # Doris UNIQUE / PRIMARY KEY：同键重写
+_AUDITISH = re.compile(r"^(create|created|update|updated|modify|modified|insert|load|etl|sync|write)"
+                       r"_(time|date|at|ts)$|^ptime$", re.I)
+_MILE_START = re.compile(r"(^|_)(start|begin)(_|$)", re.I)
+_MILE_END = re.compile(r"(^|_)(end|finish|close|closed|complete|completion)(_|$)", re.I)
+# 类型规则只约束「原子业务事实表」：贴源（ODS）/ 汇总（DWS·ADS）/ 维度 / 系统与元数据表按键重写是常态。
+# 先看图谱 layer 关键字，再看表名前缀（DDL 模式没有 layer）。
+_OUT_OF_SCOPE_LAYER = re.compile(
+    r"ods|贴源|stg|staging|raw|flink|sink|cdc|元数据|metadata|dws|汇总|聚合|agg|ads|dim|维表|未分层|unlayered", re.I)
+_OUT_OF_SCOPE_NAME = re.compile(
+    r"^(ods|stg|staging|raw|dws|ads|agg|dm|dim|etl|meta|tmp|temp|lineage|alert|ingestion|worker|sys|system)_", re.I)
+
+
+def upsert_risk(p: Dict[str, Any], model: Optional[str], keys: Optional[List[str]],
+                partition: Optional[str], name: str = "", layer: str = "") -> Optional[Dict[str, Any]]:
+    """事实表用了可更新键模型（Doris UNIQUE / PRIMARY KEY）时，判断行改写站不站得住。
+
+    唯一依据是「键外的业务时间列」（排除审计列 / 分区列 / 键列），返回四态之一：
+      accumulating_snapshot  有起止里程碑对 → 行随流程改写属原典允许的更新
+      periodic_snapshot      业务时间列全在键内 → 按键重写通常只是幂等重算
+      type_debt_risk         其余 → 若行是事务粒度事件，同键重写会无声明地抹掉历史
+      out_of_scope           贴源 / 汇总 / 维度 / 系统表（按 layer 或命名）→ 不作类型判定
+    键模型未知或不可更新（DUPLICATE / AGGREGATE）→ None，调用方不输出该项。
+    """
+    if (model or "").upper() not in _UPDATABLE_MODELS:
+        return None
+    hit = _OUT_OF_SCOPE_LAYER.search(layer or "") or _OUT_OF_SCOPE_NAME.match(name or "")
+    if hit:
+        return {"verdict": "out_of_scope", "key_model": model, "matched": hit.group(0),
+                "note": f"三型规则只约束原子业务事实表；按分层/命名（{hit.group(0)}）该表属贴源、汇总、维度或系统表，"
+                        "按键重写是常态，不作类型债判定。"}
+    keyset = {k.lower() for k in (keys or [])}
+    m = re.search(r"\(\s*`?(\w+)`?\s*\)", partition or "")
+    pcol = m.group(1).lower() if m else ""
+    bt = [c for c in business_time_cols(p)
+          if c.lower() not in keyset and c.lower() != pcol and not _AUDITISH.match(c)]
+    starts = [c for c in bt if _MILE_START.search(c)]
+    ends = [c for c in bt if _MILE_END.search(c)]
+    base = {"key_model": model, "business_time_cols": bt, "milestones": {"start": starts, "end": ends}}
+    if starts and ends:
+        return {**base, "verdict": "accumulating_snapshot",
+                "note": f"有起止里程碑对（{starts[0]} / {ends[0]}）：疑似累积快照，行随流程改写属原典允许的更新。"}
+    if not bt and any(profiler.classify_column(k) == "time" for k in keyset):
+        return {**base, "verdict": "periodic_snapshot",
+                "note": "业务时间列全在键内：形态是周期快照，按键重写通常只是幂等重算（周期闭合后不应再改写）。"}
+    return {**base, "verdict": "type_debt_risk",
+            "note": "可更新键模型，但键外没有起止里程碑对：若这些行是事务粒度事件，同键重写会无声明地抹掉历史"
+                    "（原典：三型事实表里只有累积快照的行应被更新）；若是流程在途的快照，应补齐里程碑日期外键。"}
 
 
 def check_bus_matrix(entries: List[Dict[str, Any]], table_edges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
