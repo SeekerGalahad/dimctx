@@ -1,0 +1,31 @@
+dimctx — dimensional modeling context provider
+Copyright (C) 2026 wagic
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.  See LICENSE.
+
+--- Content and trademark notice -------------------------------------------------
+
+1. CODE LICENSE
+   All source code in this repository is licensed AGPL-3.0-or-later.
+
+2. NO THIRD-PARTY COPYRIGHTED CONTENT IS INCLUDED
+   This project does NOT bundle, redistribute, or reproduce any content from
+   kimballgroup.com or any other third-party publication.  Material published at
+   kimballgroup.com is marked "All Rights Reserved" by its owner; this project
+   does not copy, excerpt beyond short factual metadata (titles, URLs, dates),
+   or redistribute it.  Users who wish to search their own corpus must supply
+   it themselves via the DIMCTX_CANON_DIR environment variable.
+
+3. TRADEMARK
+   "Kimball" is a trademark/brand of Kimball Group.  This project's name is
+   "dimctx" and it is not affiliated with, endorsed by, or sponsored by
+   Kimball Group.  References to Kimball methodologies in documentation are
+   nominative fair use (identifying the subject matter), not trademark use.
+
+4. NO NETWORK EGRESS
+   dimctx runs as a local stdio process.  It has no network egress, no
+   telemetry, and no hosted/cloud service.  Content read from a user's local
+   files never leaves the user's machine.
