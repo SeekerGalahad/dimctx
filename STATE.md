@@ -1,6 +1,6 @@
 # STATE — dimctx
 
-- 状态：✅ **0.1.0 / 0.2.0 / 0.3.0 已发布**（GitHub + PyPI，AGPL-3.0-or-later）；五个工具；mcp 1.x / 2.x 双代兼容
+- 状态：✅ **0.1.0 / 0.2.0 / 0.3.0 / 0.3.1 已发布**（GitHub + PyPI，AGPL-3.0-or-later）；五个工具；mcp 1.x / 2.x 双代兼容
 - 包名：**dimctx**（dimensional modeling context provider）
 - 数据边界：语料零分发（`DIMCTX_CANON_DIR` / `DIMCTX_ANALYSIS_DIR` 用户自备，可多目录）、无网络出口、无遥测、不做托管
 
@@ -11,6 +11,7 @@
 | 0.1.0 | 2026-11-27 | 四工具（analyze_table / search_canon / bus_matrix / measure_sql）+ 本地 IDE 端到端检验 |
 | 0.2.0 | 2026-11-28 | `check_conformed_facts` 一致性事实检查 |
 | 0.3.0 | 2026-11-28 | `upsert_check` 类型债检查；SCD 改按原典三列签名；语料多目录；握手版本号；单行 DDL 解析修复 |
+| 0.3.1 | 2026-11-29 | `naming_misalignment`（判为事实表却戴 dim_ 前缀）；`grain_note`（grain 是列级候选，原典要求业务术语粒度声明）；一致性事实补队列口径用例 |
 
 ## 判据实绩（先登记后执行）
 
@@ -24,6 +25,7 @@
 | J-M6 冷启动 | 首启 <3s | 0.34s / 0.26s | ✅ |
 | J-M7 uvx 一键 | `uvx dimctx` 可跑 | 0.1.0 发布后实测通过 | ✅ |
 | J-M8 0.3.0 双代兼容 | mcp 1.x 与 2.x 全绿 | **mcp 2.3.0：无图谱 24 passed / 带图谱 38 passed；mcp 1.30.0：带图谱 38 passed**；握手版本号两代均回填 | ✅ |
+| J-M10 0.3.1 前缀检查 | 判为事实表却戴 dim_ 前缀的表被报出；普通事实表与无 dim_ 前缀的维表零误报 | 真实图谱 `dim_pub_batch_time_di` 命中；`dt_batch` 不报 | ✅ |
 | J-M9 类型债检查对拍 | 以人工逐表重判为真值 | 4 张确定累积快照**零误报**；12 张类型债 **11 命中**（1 张因角色分类器判成维未运行） | ✅ |
 
 ## 判例（实测）

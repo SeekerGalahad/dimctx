@@ -14,7 +14,7 @@ AI 写 SQL/DDL 时会瞎编建模决策：分不清事实和维度、猜不准�
 
 | 工具 | 作用 |
 |---|---|
-| `analyze_table` | 判定表角色（fact/dimension）、粒度键、SCD 建议（按原典 Type 2 三列签名）、总线矩阵格值；事实表用了可更新键模型时附类型债检查（见下） |
+| `analyze_table` | 判定表角色（fact/dimension）、粒度键、SCD 建议（按原典 Type 2 三列签名）、总线矩阵格值；事实表用了可更新键模型时附类型债检查（见下）；判为事实表却戴 `dim_` 前缀时给出 `naming_misalignment` |
 | `search_canon` | 检索**你自备**的建模语料（本地 markdown，可配多个目录） |
 | `bus_matrix` | 总线矩阵查询（单表格值 / 单维度实现 / 全库概览） |
 | `measure_sql` | 度量下游取数复杂度（CASE WHEN / JOIN 深度 / 子查询 / 聚合嵌套） |
@@ -55,9 +55,9 @@ export DIMCTX_ANALYSIS_DIR=/path/to/notes    # 你自己的分析笔记（可选
 ## 开发
 
 ```bash
-uv run --with pytest --with pydantic python -m pytest tests/ -q       # 24 passed, 14 skipped（图谱相关用例跳过）
+uv run --with pytest --with pydantic python -m pytest tests/ -q       # 26 passed, 15 skipped（图谱相关用例跳过）
 # 有工程表图谱时可全跑：
-DIMCTX_TEST_ATLAS=/path/to/atlas.json uv run --with pytest --with pydantic python -m pytest tests/ -q   # 38 passed
+DIMCTX_TEST_ATLAS=/path/to/atlas.json uv run --with pytest --with pydantic python -m pytest tests/ -q   # 41 passed
 ```
 
 ## 许可

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.1] — 2026-11-29
 
 ### 新增
 - `analyze_table` 接线 D5「前缀与角色矛盾」：判为事实表却戴着 `dim_` 前缀时输出 `naming_misalignment` 并写入 `signals`
