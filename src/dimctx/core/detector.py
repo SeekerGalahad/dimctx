@@ -249,10 +249,13 @@ def check_bus_matrix(entries: List[Dict[str, Any]], table_edges: List[Dict[str, 
 
 
 def naming_alignment(table: str, role: str) -> Optional[str]:
-    """D5：命名对齐建议（U06 三套表示教训规则化）。"""
-    prefix = table.split("_")[0]
-    if role == "dimension" and prefix not in ("dim", "dwd"):
-        return f"维度表前缀 {prefix}_ ≠ dim_（U06 教训：统一前缀防三套表示）"
-    if role == "fact" and prefix in ("dim",):
-        return f"事实表前缀 dim_ 与角色矛盾"
+    """D5：前缀与角色矛盾——只报证据最强的一种：判为事实表却戴着 dim_ 前缀。
+
+    「维度表却没有 dim_ 前缀」不报：命名约定各异（customers、date_dim 都合法），报了全是噪声。
+    命中时的含义：维度层里混进了一张事实（治理场景「事实表被设计成了维表」）——
+    实例：一张每批次一行、带三类时间各自最早/最晚共六个时间列与 update_count 的表，其实是批次时间快照。
+    """
+    if role == "fact" and table.split("_")[0] == "dim":
+        return (f"角色判为事实表，但表名前缀是 dim_——维度层里混入了事实；"
+                "核对其粒度：若一行对应一个流程实例并带里程碑时间，它是累积快照，应移出维度层")
     return None

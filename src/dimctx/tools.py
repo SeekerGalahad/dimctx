@@ -156,10 +156,16 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
 
     conf = min(1.0, abs(role["fact_score"] - role["dim_score"]) / 4.0)
     out = {"role": role["role"], "grain": grain,
+           "grain_note": "grain 是由前导键列推断的列级粒度键候选。原典要求粒度以业务术语声明"
+                         "（「一行代表…」）——列出键列或维度清单不等于声明了粒度。",
            "scd_hint": scd.get("scd", ""), "scd_why": scd.get("why", ""),
            "bus_matrix_cell": cell,
            "canon_refs": refs, "confidence": round(conf, 2)}
     signals = list(role.get("signals", []))
+    mis = detector.naming_alignment(name, role["role"]) if name and not name.startswith("(") else None
+    if mis:
+        out["naming_misalignment"] = mis
+        signals.append("⚠ 前缀与角色矛盾：" + mis)
     if upsert:
         out["upsert_check"] = upsert
         if upsert["verdict"] == "type_debt_risk":

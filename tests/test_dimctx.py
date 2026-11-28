@@ -347,3 +347,32 @@ def test_upsert_check_scope_and_non_updatable():
     assert "upsert_check" not in tools.analyze_table(table="dim_pub_factory_model_wide")   # 维表
     assert tools.analyze_table(table="ods_pe_batch")["upsert_check"]["verdict"] == "out_of_scope"                  # 贴源
     assert tools.analyze_table(table="dws_iot_param_batch_result")["upsert_check"]["verdict"] == "out_of_scope"     # 汇总
+
+
+# ---------- 0.3.1 候选：前缀与角色矛盾（D5 接线）/ 粒度输出注记 / 队列口径的一致性事实 ----------
+
+def test_naming_alignment_only_flags_fact_with_dim_prefix():
+    assert "dim_" in detector.naming_alignment("dim_pub_batch_time_di", "fact")
+    assert detector.naming_alignment("dt_batch", "fact") is None
+    assert detector.naming_alignment("customers", "dimension") is None    # 命名约定各异：缺 dim_ 前缀不报噪声
+
+
+@pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
+def test_analyze_table_flags_fact_living_in_dim_layer():
+    """mdop 实例：dim_pub_batch_time_di 每批次一行、带三类时间的最早/最晚与 update_count——是批次时间快照却戴着 dim_ 前缀。"""
+    r = tools.analyze_table(table="dim_pub_batch_time_di")
+    assert r["role"] == "fact" and "累积快照" in r["naming_misalignment"]
+    assert any("dim_" in s for s in r["signals"] if s.startswith("⚠ 前缀")), r["signals"]
+    assert "业务术语" in r["grain_note"]
+    assert "naming_misalignment" not in tools.analyze_table(table="dt_batch")
+
+
+def test_conformed_facts_cohort_time_basis():
+    """三张事实表都带「完单金额」——本例按提交日/支付日/完单日三种队列口径构造（口径系推断）：
+    时间口径不同即不兼容，原典要求 differently named。"""
+    rows = [{"name": "完单金额", "table": t, "definition": "sum(paid_amt)", "unit": "CNY",
+             "filter": "status=done", "time_basis": tb}
+            for t, tb in (("fact_ord_submit_order_di", "提交日"), ("fact_ord_payment_order_di", "支付日"),
+                          ("fact_ord_down_order_di", "完单日"))]
+    r = tools.check_conformed_facts(rows)
+    assert r["incompatible"] == 1 and "differently named" in r["actions"][0]["action"]
