@@ -376,3 +376,55 @@ def test_conformed_facts_cohort_time_basis():
                           ("fact_ord_down_order_di", "完单日"))]
     r = tools.check_conformed_facts(rows)
     assert r["incompatible"] == 1 and "differently named" in r["actions"][0]["action"]
+
+
+# ---------- 0.3.2：列词表次序缺陷（度量后缀 vs 批次子串） ----------
+
+def test_measure_suffix_beats_batch_substring():
+    """判例：批次的模式是 `.*batch.*`（子串），度量的模式是词尾后缀。
+    批次在前时 `batch_qty`/`batch_count` 被判成批次列，事实表因此少掉度量证据。"""
+    assert profiler.classify_column("batch_qty", "decimal(19, 6)") == "measure"
+    assert profiler.classify_column("batch_count", "int") == "measure"
+    # 不含度量后缀的批次列仍归批次
+    assert profiler.classify_column("batch_no", "varchar(64)") == "batch"
+    assert profiler.classify_column("batch_log_id", "varchar(128)") == "batch"
+    assert profiler.classify_column("inspection_lot_no", "varchar(32)") == "batch"
+
+
+def test_measure_suffix_still_type_disambiguated():
+    """度量排在批次之前，但不能吞掉文本型业务键：varchar 的 *_value 仍降为 code。"""
+    assert profiler.classify_column("param_value", "varchar(64)") == "code"
+    assert profiler.classify_column("batch_value", "varchar(32)") == "code"    # 命中度量后缀但非数值 → 按既有规则降为编码
+    assert profiler.classify_column("batch_value_qty", "decimal(10, 2)") == "measure"
+
+
+_P_DDL_BATCH_QTY = (
+    "CREATE TABLE `mdop`.`dt_x` (\n"
+    "  `batch_no` varchar(64) NULL COMMENT \"批次码\",\n"
+    "  `process_code` varchar(32) NULL COMMENT \"工序编码\",\n"
+    "  `ptime` datetime NULL COMMENT \"分区时间\",\n"
+    "  `batch_qty` decimal(19, 6) NULL COMMENT \"批次生产数量\",\n"
+    "  `actual_end_time` datetime NULL COMMENT \"结束时间\",\n"
+    "  `etl_time` datetime NULL COMMENT \"ETL时间\"\n"
+    ") ENGINE = OLAP UNIQUE KEY(`batch_no`, `process_code`, `ptime`)\n"
+    "COMMENT 'X表' PARTITION BY RANGE(`ptime`) ()"
+)
+
+
+def test_ddl_batch_qty_counts_as_measure():
+    """有 batch_qty 的表不该再被报「无度量列」，置信度也不该塌到 0.12。"""
+    r = tools.analyze_table(ddl=_P_DDL_BATCH_QTY)
+    assert r["role"] == "fact"
+    assert not any(s == "无度量列" or s.startswith("无度量") for s in r["signals"]), r["signals"]
+    assert any("度量列1个" in s for s in r["signals"]), r["signals"]
+    assert r["confidence"] >= 0.5, r["confidence"]
+
+
+@pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
+def test_real_atlas_dt_batch_confidence_recovers():
+    """mdop 实况：dt_batch 有 batch_qty(decimal(19,6))，修前被报「无度量列」、置信度 0.12。"""
+    r = tools.analyze_table(table="dt_batch")
+    assert r["role"] == "fact"
+    assert not any(s.startswith("无度量") for s in r["signals"]), r["signals"]
+    assert r["confidence"] >= 0.6, r["confidence"]
+    assert r["upsert_check"]["verdict"] == "accumulating_snapshot"   # 判定不变

@@ -12,10 +12,16 @@ import re
 from typing import Any, Dict, List, Optional
 
 # 列语义词表（94 契约扫描+U06 三套表示判例的经验词表，可随研读线增补）
+#
+# 次序即优先级，首个命中即返回。度量排在批次之前是有意的（0.3.2 修）：
+# 批次的模式是 `.*batch.*`（含子串），度量的模式是词尾后缀（qty/value/count…）。
+# 若批次在前，`batch_qty`、`batch_count` 会被判成批次列，事实表就会少掉度量证据，
+# 进而被报「无度量列」、角色置信度塌到 0.12。两者同时命中时，词尾度量后缀是更强的语义。
+# 度量仍保留类型消歧（varchar 的 *_value 多为编码，降为 code），所以这里不会误吞业务键。
 _PATTERNS = [
     ("time", re.compile(r"^(ptime|.*_time|.*_at|.*date|.*_dt)$", re.I)),
-    ("batch", re.compile(r"^(.*batch.*|.*lot_no|.*批.*|inspection_lot_no)$", re.I)),
     ("measure", re.compile(r"^.*(qty|quantity|value|amount|count|cnt|num|数量|金额|值)$", re.I)),
+    ("batch", re.compile(r"^(.*batch.*|.*lot_no|.*批.*|inspection_lot_no)$", re.I)),
     ("desc", re.compile(r"^.*(name|desc|remark|comment|说明|名称|备注)$", re.I)),
     ("flag", re.compile(r"^(is_.+|has_.+|.*_flag|.*status|.*_type|.*result)$", re.I)),
     # system 入 code（M1-r5 判例：origin_system=来源系统标识，U06 合并维度业务键）
