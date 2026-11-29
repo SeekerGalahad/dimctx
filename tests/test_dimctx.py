@@ -242,7 +242,8 @@ def test_serverinfo_version_and_tools():
     info, names = asyncio.run(run())
     assert info.name == "dimctx"
     assert info.version == server._version() and info.version, "握手版本号应等于已安装包的元数据版本"
-    assert names == ["analyze_table", "bus_matrix", "check_conformed_facts", "measure_sql", "search_canon"]
+    assert names == ["analyze_table", "bus_matrix", "check_conformed_facts", "corpus_status", "declaration_get",
+                     "declaration_set", "list_tables", "measure_sql", "project_summary", "search_canon"]
 
 
 # ---------- 0.3.0：SCD 按原典三列签名判定 ----------
@@ -428,3 +429,107 @@ def test_real_atlas_dt_batch_confidence_recovers():
     assert not any(s.startswith("无度量") for s in r["signals"]), r["signals"]
     assert r["confidence"] >= 0.6, r["confidence"]
     assert r["upsert_check"]["verdict"] == "accumulating_snapshot"   # 判定不变
+
+
+# ---------- 0.4.0：项目级聚合 / 清单 / 声明读写 / 语料状态 ----------
+
+@pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
+def test_list_tables_filters_and_counts():
+    r = tools.list_tables(layer="DT 结果", role="fact")
+    assert r["counts"]["by_role"] == {"fact": 31}, r["counts"]
+    assert all("DT 结果" in t["layer"] for t in r["tables"])
+    assert all(t["role"] == "fact" for t in r["tables"])
+    assert r["truncated"] is False
+
+
+@pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
+def test_project_summary_matches_per_table_census():
+    """汇总必须与逐表清点一致（0.4.0 的验收口径）。"""
+    import collections
+    s = tools.project_summary(scope="modeling")
+    layers = ("DT 结果表", "DWD 明细", "DWS 汇总", "DIM 维表")
+    census = collections.Counter()
+    debt, mis = [], []
+    for name in tools.list_tables()["tables"]:
+        if not any(k in name["layer"] for k in layers):
+            continue
+        census[name["role"]] += 1
+        if name["verdict"] == "type_debt_risk":
+            debt.append(name["table"])
+        if name["naming_misalignment"]:
+            mis.append(name["table"])
+    assert s["counts"]["by_role"] == dict(census), (s["counts"], dict(census))
+    assert s["counts"]["by_role"] == {"fact": 47, "dimension": 26}
+    assert s["type_debt"]["count"] == len(debt) == 18
+    assert s["naming_misalignment"]["count"] == len(mis) == 3
+    assert s["matrix"] == {"rows": 21, "cols": 13, "cells_hit": 162, "inconsistent_dims": 7}
+
+
+def test_project_summary_all_scope_is_larger():
+    if not os.path.exists(ATLAS):
+        pytest.skip("图谱不存在")
+    assert tools.project_summary(scope="all")["counts"]["tables"] > tools.project_summary()["counts"]["tables"]
+
+
+def test_declaration_roundtrip_and_governance(tmp_path, monkeypatch):
+    p = tmp_path / ".dimctx" / "declaration.yaml"
+    monkeypatch.setenv("DIMCTX_DECLARATION", str(p))
+    assert tools.declaration_get()["exists"] is False
+    w = tools.declaration_set(table="dt_nc", process="生产批次出站",
+                             grain="一行代表一个批次在一道工序上的一种不良记录", facts="nc_qty")
+    assert w["written"] is True and w["gaps"] == []
+    # 半填 → 留两条缺口，written=False
+    w2 = tools.declaration_set(table="dt_param", process="参数采集")
+    assert w2["written"] is False
+    assert sorted(g["kind"] for g in w2["gaps"]) == ["facts_undeclared", "grain_undeclared"]
+    got = tools.declaration_get()["tables"]
+    assert got["dt_nc"]["grain"].startswith("一行代表")
+    assert got["dt_param"] == {"process": "参数采集", "grain": "", "facts": ""}
+    # 幂等：再写一次同样的内容不产生重复表
+    tools.declaration_set(table="dt_nc", process="生产批次出站",
+                          grain="一行代表一个批次在一道工序上的一种不良记录", facts="nc_qty")
+    assert tools.declaration_get()["tables"]["dt_nc"]["facts"] == "nc_qty"
+
+
+def test_declaration_grammar_matches_workbench_reader(tmp_path, monkeypatch):
+    """跨仓契约：bus-matrix-workbench 的读取器只认「表名 2 空格、字段 4 空格 + 双引号」。"""
+    p = tmp_path / "declaration.yaml"
+    monkeypatch.setenv("DIMCTX_DECLARATION", str(p))
+    tools.declaration_set(table="dt_nc", process="生产批次出站", grain="一行代表 x", facts="nc_qty")
+    body = p.read_text(encoding="utf-8")
+    assert "\n  dt_nc:\n" in body
+    assert '\n    process: "生产批次出站"\n' in body
+    assert '\n    grain: "一行代表 x"\n' in body
+    assert '\n    facts: "nc_qty"\n' in body
+    # 双引号会被工作台的正则截断，必须被替换掉
+    tools.declaration_set(table="dt_x", process='有"引号"的过程')
+    assert '"引号"' not in p.read_text(encoding="utf-8")
+
+
+def test_declaration_ignores_foreign_shapes(tmp_path, monkeypatch):
+    """别人的声明文件（非本工具形状）不应被误读成半空行。"""
+    p = tmp_path / "declaration.yaml"
+    p.write_text("tables:\n    dt_nc:\n        process: \"x\"\n", encoding="utf-8")
+    monkeypatch.setenv("DIMCTX_DECLARATION", str(p))
+    assert tools.declaration_get()["tables"] == {}
+
+
+def test_corpus_status_without_corpus(monkeypatch):
+    monkeypatch.setenv("DIMCTX_CANON_DIR", "")
+    monkeypatch.setenv("DIMCTX_ANALYSIS_DIR", "")
+    r = tools.corpus_status()
+    assert r["index"]["docs"] == 0 and r["sources"] == {}
+    assert any("DIMCTX_CANON_DIR" in m for m in r["missing"])
+
+
+def test_corpus_status_with_tmp_corpus(tmp_path, monkeypatch):
+    d = tmp_path / "canon"
+    d.mkdir()
+    (d / "a.md").write_text("---\ntitle: Foo\n---\nslowly changing dimension\n", encoding="utf-8")
+    (d / "b.md").write_text("no frontmatter here\n", encoding="utf-8")
+    monkeypatch.setenv("DIMCTX_CANON_DIR", str(d))
+    monkeypatch.setenv("DIMCTX_ANALYSIS_DIR", "")
+    tools.get_index.__globals__["_INDEX"] = None      # 语料换了，重建索引
+    r = tools.corpus_status()
+    assert r["index"]["docs"] == 2 and r["sources"] == {"canon": 2}
+    assert r["missing"] == []

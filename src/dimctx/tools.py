@@ -3,7 +3,7 @@
 
 import os
 import re
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from .core import canon as canon_mod
 from .core import complexity, detector, matrix, profiler
@@ -21,6 +21,29 @@ def _atlas_path() -> Optional[str]:
         if os.path.exists(cand):
             return cand
     return None
+
+
+_ATLAS_CACHE: Dict[str, Any] = {"path": None, "mtime": None, "atlas": None}
+
+
+def _atlas() -> Optional[Dict]:
+    """加载并缓存工程表图谱；文件 mtime 变了才重读。
+
+    图谱是几 MB 的 JSON，416 张表的聚合（project_summary / list_tables）若每张表都重读，
+    单次调用就是秒级到分钟级。缓存键取 (路径, mtime)，用户改了图谱文件仍会重新加载。
+    """
+    p = _atlas_path()
+    if not p:
+        return None
+    try:
+        mtime = os.path.getmtime(p)
+    except OSError:
+        return None
+    if _ATLAS_CACHE.get("path") == p and _ATLAS_CACHE.get("mtime") == mtime:
+        return _ATLAS_CACHE.get("atlas")
+    atlas = matrix.load_atlas(p)
+    _ATLAS_CACHE.update({"path": p, "mtime": mtime, "atlas": atlas})
+    return atlas
 
 
 def _canon_dir() -> str:
@@ -108,8 +131,7 @@ def _parse_ddl(ddl: str) -> Dict[str, Dict]:
 
 def analyze_table(table: str = "", ddl: str = "") -> Dict:
     """判定角色/粒度/SCD/矩阵格+原典指引。table=图谱表名优先，否则用 ddl 文本。"""
-    atlas_p = _atlas_path()
-    atlas = matrix.load_atlas(atlas_p) if atlas_p else None
+    atlas = _atlas()
     columns: Dict[str, Dict] = {}
     meta: Dict = {}
     name = table
@@ -212,8 +234,7 @@ def search_canon(query: str, limit: int = 5) -> Dict:
 # ---------- Tool 3：bus_matrix ----------
 
 def bus_matrix(table: str = "", dim: str = "") -> Dict:
-    atlas_p = _atlas_path()
-    atlas = matrix.load_atlas(atlas_p) if atlas_p else None
+    atlas = _atlas()
     if not atlas:
         return {"table": table, "cells": [], "hits": 0, "note": "图谱未配置（设置 DIMCTX_ATLAS）"}
     if dim:
@@ -293,3 +314,259 @@ def check_conformed_facts(facts: List[Dict], table: str = "") -> Dict:
             "actions": actions,
             "note": ("一致性维度（conformed dimensions）之外的第二条轴："
                      "同一度量在多张事实表出现时，技术定义必须完全一致；不兼容则必须改名。")}
+
+
+# ---------- Tool 6：list_tables（0.4.0；IDE 概览/矩阵行/向导用） ----------
+
+_LAYER_ORDER = ("ODS 贴源", "DWD 明细", "DWS 汇总", "DT 结果表", "DIM 维表", "ETL 框架元数据",
+                "Flink 接入/Sink", "临时/中间表", "MES 源表", "未分层")
+
+
+def list_tables(layer: str = "", role: str = "") -> Dict:
+    """逐表摘要（轻量）：角色、置信度、行更新判定、命名矛盾与声明缺口。
+
+    Args:
+        layer: 只取该层（子串匹配，如 "DT 结果"）。空=全部。
+        role: 只取该角色（fact / dimension）。空=全部。
+    Returns:
+        tables: 每表 {table, layer, role, confidence, verdict, signals_count, naming_misalignment, declared}
+        counts: 按角色与按层计数；truncated 标记结果是否被截断。
+    """
+    atlas = _atlas()
+    if not atlas:
+        return {"tables": [], "counts": {}, "note": "图谱未配置（设置 DIMCTX_ATLAS）", "truncated": False}
+    decl = _declaration_meta()
+    out: List[Dict] = []
+    for name in sorted(atlas["tables"].keys()):
+        meta = atlas["tables"][name] or {}
+        lay = meta.get("layer") or "未分层"
+        if layer and layer not in lay:
+            continue
+        if not (meta.get("columns") or {}):
+            continue
+        r = analyze_table(table=name)
+        if role and r.get("role") != role:
+            continue
+        out.append({
+            "table": name,
+            "layer": lay,
+            "role": r.get("role", "unknown"),
+            "confidence": r.get("confidence", 0.0),
+            "verdict": (r.get("upsert_check") or {}).get("verdict", ""),
+            "signals_count": len(r.get("signals") or []),
+            "naming_misalignment": bool(r.get("naming_misalignment")),
+            "declared": _is_declared(decl.get(name)),
+        })
+    by_role: Dict[str, int] = {}
+    by_layer: Dict[str, int] = {}
+    for t in out:
+        by_role[t["role"]] = by_role.get(t["role"], 0) + 1
+        by_layer[t["layer"]] = by_layer.get(t["layer"], 0) + 1
+    truncated = len(out) > 500
+    return {"tables": out[:500], "counts": {"by_role": by_role, "by_layer": by_layer, "total": len(out)},
+            "note": "" if not truncated else f"共 {len(out)} 张，仅返回前 500（用 layer/role 收窄）",
+            "truncated": truncated}
+
+
+# ---------- Tool 7：project_summary（0.4.0；IDE 概览磁贴用） ----------
+
+def project_summary(scope: str = "modeling") -> Dict:
+    """项目级汇总：各层角色分布、类型债、命名矛盾、声明缺口、矩阵规模。
+
+    Args:
+        scope: "modeling"（默认，只算 DT/DWD/DWS/DIM 四层）或 "all"（全图谱）。
+    Returns:
+        counts / by_layer / type_debt / naming_misalignment / declarations / matrix
+    """
+    atlas = _atlas()
+    if not atlas:
+        return {"counts": {}, "note": "图谱未配置（设置 DIMCTX_ATLAS）"}
+    modeling_layers = ("DT 结果表", "DWD 明细", "DWS 汇总", "DIM 维表")
+    decl = _declaration_meta()
+    rows = list_tables()["tables"]
+    if scope != "all":
+        rows = [r for r in rows if any(k in r["layer"] for k in modeling_layers)]
+    by_role: Dict[str, int] = {}
+    by_layer: Dict[str, Dict[str, int]] = {}
+    debt, mis, declared_tables = [], [], []
+    for r in rows:
+        by_role[r["role"]] = by_role.get(r["role"], 0) + 1
+        by_layer.setdefault(r["layer"], {}).setdefault(r["role"], 0)
+        by_layer[r["layer"]][r["role"]] += 1
+        if r["verdict"] == "type_debt_risk":
+            debt.append(r["table"])
+        if r["naming_misalignment"]:
+            mis.append(r["table"])
+        if r["declared"]:
+            declared_tables.append(r["table"])
+    gov = check_governance(decl) if decl else []
+    ov = matrix.overview(atlas)
+    return {
+        "scope": scope,
+        "counts": {"tables": len(rows), "by_role": by_role},
+        "by_layer": by_layer,
+        "type_debt": {"count": len(debt), "tables": debt},
+        "naming_misalignment": {"count": len(mis), "tables": mis},
+        "declarations": {
+            "declared": len(declared_tables),
+            "tables": declared_tables,
+            "gaps": {"count": len(gov), "by_kind": _count_by(gov, "kind")},
+        },
+        "matrix": {"rows": ov["rows"], "cols": ov["cols"], "cells_hit": ov["cells_hit"],
+                   "inconsistent_dims": len(ov["inconsistent_dims"])},
+        "note": "type_debt 只统计角色被判为事实表且键模型可更新的表；out_of_scope 不计。",
+    }
+
+
+# ---------- Tool 8/9：声明文件（0.4.0；与 bus-matrix-workbench 同格式） ----------
+
+_DECL_ENV = "DIMCTX_DECLARATION"
+_DECL_NAME_INDENT = "  "          # 表名缩进 2 空格
+_DECL_FIELD_INDENT = "    "       # 字段缩进 4 空格 + 双引号（工作台 read_declaration_meta 只认这个形状）
+_DECL_FIELDS = ("process", "grain", "facts")
+
+
+def _declaration_path() -> str:
+    p = os.environ.get(_DECL_ENV, "")
+    if p:
+        return os.path.abspath(p)
+    atlas = _atlas_path()
+    base = os.path.dirname(atlas) if atlas else os.getcwd()
+    return os.path.join(base, ".dimctx", "declaration.yaml")
+
+
+def _decl_value(v: str) -> str:
+    """写进 YAML 的值：只转义双引号（工作台的读取器用 [^"]* ，所以不能出现裸双引号）。"""
+    return (v or "").replace('"', "'").strip()
+
+
+def _read_declaration(path: str) -> Dict[str, Dict[str, str]]:
+    """读声明文件 → {table: {process, grain, facts}}；只认工作台写出的形状。"""
+    out: Dict[str, Dict[str, str]] = {}
+    if not os.path.exists(path):
+        return out
+    cur = None
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("#") or not line.strip():
+                continue
+            m = re.match(r"^" + _DECL_NAME_INDENT + r"(\S+):\s*$", line.rstrip("\n"))
+            if m:
+                cur = m.group(1)
+                out[cur] = {k: "" for k in _DECL_FIELDS}
+                continue
+            e = re.match(r"^" + _DECL_FIELD_INDENT + r"(process|grain|facts):\s*\"([^\"]*)\"\s*(?:#.*)?$", line.rstrip("\n"))
+            if e and cur:
+                out[cur][e.group(1)] = e.group(2).strip()
+    return out
+
+
+def _is_declared(row: Optional[Dict[str, str]]) -> bool:
+    return bool(row and row.get("process") and row.get("grain") and row.get("facts"))
+
+
+def _declaration_meta() -> Dict[str, Dict[str, str]]:
+    return _read_declaration(_declaration_path())
+
+
+def _count_by(items: List[Dict], key: str) -> Dict[str, int]:
+    out: Dict[str, int] = {}
+    for it in items:
+        k = str(it.get(key, ""))
+        out[k] = out.get(k, 0) + 1
+    return out
+
+
+def check_governance(meta: Dict[str, Dict[str, str]]) -> List[Dict]:
+    """三条治理断言：业务过程未绑定 / 粒度未声明 / 指标未声明（与工作台同名同义）。"""
+    kinds = {"process": "process_unbound", "grain": "grain_undeclared", "facts": "facts_undeclared"}
+    out: List[Dict] = []
+    for table, m in sorted(meta.items()):
+        for key, kind in kinds.items():
+            if not (m.get(key) or "").strip():
+                out.append({"kind": kind, "table": table, "evidence": f"{table}:{key}:未声明"})
+    return out
+
+
+def declaration_get(table: str = "") -> Dict:
+    """读回声明文件（粒度/业务过程/指标）。
+
+    Args:
+        table: 只取该表。空=全部。
+    Returns:
+        path / tables / gaps（三条治理缺口的逐条清单）
+    """
+    path = _declaration_path()
+    decl = _read_declaration(path)
+    if table:
+        decl = {k: v for k, v in decl.items() if k == table}
+    return {"path": path, "exists": os.path.exists(path), "tables": decl,
+            "gaps": check_governance(decl), "note": ""}
+
+
+def declaration_set(table: str, process: str = "", grain: str = "", facts: str = "") -> Dict:
+    """写入/更新一张事实表的声明（业务过程、粒度、指标），格式与 bus-matrix-workbench 一致。
+
+    Args:
+        table: 事实表名。
+        process: 所属业务过程（规划矩阵的行；原典：矩阵行=业务过程，事实表是其展开）。
+        grain: 粒度声明，用业务术语写「一行代表…」（原典：键列清单不能代替粒度声明）。
+        facts: 指标清单，逗号分隔（比率类只登记可加分量）。
+    Returns:
+        written（三项是否都非空）/ path / table / gaps（该表仍缺的项）/ grammar
+    """
+    path = _declaration_path()
+    decl = _read_declaration(path)
+    row = decl.setdefault(table, {k: "" for k in _DECL_FIELDS})
+    for key, val in (("process", process), ("grain", grain), ("facts", facts)):
+        if val:
+            row[key] = _decl_value(val)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    lines = ["# 总线矩阵声明（dimctx 写入；格式与 bus-matrix-workbench 兼容）",
+             "# 粒度用业务术语写「一行代表…」；比率类只登记可加分量", "", "tables:"]
+    for name in sorted(decl):
+        lines.append(f"{_DECL_NAME_INDENT}{name}:")
+        for key in _DECL_FIELDS:
+            lines.append(f'{_DECL_FIELD_INDENT}{key}: "{decl[name].get(key, "")}"')
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+    gaps = [g for g in check_governance({table: decl[table]})]
+    return {"path": path, "table": table, "written": _is_declared(decl[table]),
+            "gaps": gaps,
+            "grammar": "表名缩进 2 空格、字段缩进 4 空格且值用双引号——bus-matrix-workbench 的读取器只认这个形状"}
+
+
+# ---------- Tool 10：corpus_status（0.4.0；IDE 原典页脚/空态用） ----------
+
+def corpus_status() -> Dict:
+    """语料现状：索引篇数、来源分布、各目录条目数、缺失配置。
+
+    Returns:
+        index / sources / dirs / missing / note
+    """
+    canon_spec = _canon_dir()
+    analysis_spec = _analysis_dir() or ""
+    idx = get_index()
+    sources: Dict[str, int] = {}
+    for d in getattr(idx, "docs", []):
+        s = d.get("source", "canon")
+        sources[s] = sources.get(s, 0) + 1
+    dirs = []
+    for label, spec in (("canon", canon_spec), ("analysis", analysis_spec)):
+        for d in canon_mod.split_dirs(spec):
+            n = sum(1 for fn in os.listdir(d) if fn.endswith(".md"))
+            dirs.append({"kind": label, "dir": d, "md_files": n})
+    missing = []
+    if not canon_spec:
+        missing.append("DIMCTX_CANON_DIR 未配置：原典检索为空")
+    elif not canon_mod.split_dirs(canon_spec):
+        missing.append("DIMCTX_CANON_DIR 指向的目录都不存在")
+    if analysis_spec and not canon_mod.split_dirs(analysis_spec):
+        missing.append("DIMCTX_ANALYSIS_DIR 指向的目录不存在")
+    atlas = _atlas_path()
+    return {"index": {"docs": getattr(idx, "N", 0)}, "sources": sources, "dirs": dirs,
+            "atlas": {"path": atlas or "", "configured": bool(atlas)},
+            "missing": missing,
+            "note": "原典与分析文档的区分来自加载来源；索引在首次检索时构建，同一进程内复用。"}

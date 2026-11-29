@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dimctx"
-version = "0.3.2"
+version = "0.4.0"
 description = "dimctx = dimensional modeling context provider — MCP server giving AI coding assistants Kimball modeling judgement, bus-matrix truth, and SQL complexity checks."
 readme = "README.md"
 requires-python = ">=3.10"

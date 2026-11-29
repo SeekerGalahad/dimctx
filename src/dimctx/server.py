@@ -117,6 +117,52 @@ def build_server():
         """
         return json.dumps(tools.measure_sql(sql=sql), ensure_ascii=False)
 
+    @mcp.tool()
+    def list_tables(layer: str = "", role: str = "") -> str:
+        """逐表摘要清单（角色/置信度/行更新判定/命名矛盾/是否已声明），供 IDE 概览与矩阵使用。
+
+        Args:
+            layer: 只取该层（子串匹配，如 "DT 结果"）。空=全部。
+            role: 只取该角色（fact / dimension）。空=全部。
+        """
+        return json.dumps(tools.list_tables(layer=layer, role=role), ensure_ascii=False)
+
+    @mcp.tool()
+    def project_summary(scope: str = "modeling") -> str:
+        """项目级汇总：各层角色分布、类型债清单、命名矛盾、声明缺口、矩阵规模。
+
+        Args:
+            scope: "modeling"（默认，只算 DT/DWD/DWS/DIM 四层）或 "all"（全图谱）。
+        """
+        return json.dumps(tools.project_summary(scope=scope), ensure_ascii=False)
+
+    @mcp.tool()
+    def declaration_get(table: str = "") -> str:
+        """读回粒度/业务过程/指标声明，并列出三条治理缺口。
+
+        Args:
+            table: 只取该表。空=全部。
+        """
+        return json.dumps(tools.declaration_get(table=table), ensure_ascii=False)
+
+    @mcp.tool()
+    def declaration_set(table: str, process: str = "", grain: str = "", facts: str = "") -> str:
+        """写入/更新一张事实表的声明（业务过程、粒度、指标）。格式与 bus-matrix-workbench 兼容。
+
+        Args:
+            table: 事实表名。
+            process: 所属业务过程（规划矩阵的行）。
+            grain: 粒度声明，用业务术语写「一行代表…」（键列清单不能代替）。
+            facts: 指标清单，逗号分隔。
+        """
+        return json.dumps(tools.declaration_set(table=table, process=process, grain=grain, facts=facts),
+                          ensure_ascii=False)
+
+    @mcp.tool()
+    def corpus_status() -> str:
+        """语料现状：索引篇数、来源分布、各目录条目数、缺失配置。"""
+        return json.dumps(tools.corpus_status(), ensure_ascii=False)
+
     return mcp
 
 
