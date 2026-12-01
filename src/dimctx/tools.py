@@ -6,9 +6,10 @@ import re
 from typing import Any, Dict, List, Optional
 
 from .core import canon as canon_mod
-from .core import complexity, detector, matrix, profiler
+from .core import complexity, detector, matrix, profiler, zone as zone_mod
 
 _INDEX = None
+_REV_CACHE: Dict[str, Any] = {"path": None, "mtime": None, "rev": {}}
 
 
 def _atlas_path() -> Optional[str]:
@@ -43,7 +44,13 @@ def _atlas() -> Optional[Dict]:
         return _ATLAS_CACHE.get("atlas")
     atlas = matrix.load_atlas(p)
     _ATLAS_CACHE.update({"path": p, "mtime": mtime, "atlas": atlas})
+    _REV_CACHE.update({"path": p, "mtime": mtime, "rev": zone_mod.detect_reverse_edges(atlas)})
     return atlas
+
+
+def _reverse_edges() -> Dict[str, List[Dict]]:
+    _atlas()
+    return _REV_CACHE.get("rev") or {}
 
 
 def _canon_dir() -> str:
@@ -137,15 +144,25 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
     name = table
 
     if atlas and table and table in atlas["tables"]:
-        columns = atlas["tables"][table].get("columns") or {}
-        meta = {"model": atlas["tables"][table].get("model"),
-                "keys": atlas["tables"][table].get("keys"),
-                "partition": atlas["tables"][table].get("partition"),
-                "layer": atlas["tables"][table].get("layer") or ""}
+        entry = atlas["tables"][table]
+        columns = entry.get("columns") or {}
+        is_view = bool(entry.get("is_view"))
+        view_of = entry.get("view_of") or ""
+        phys = atlas["tables"].get(view_of) if (is_view and view_of) else None
+        src_meta = phys if phys else entry
+        meta = {"model": src_meta.get("model"),
+                "keys": src_meta.get("keys"),
+                "partition": src_meta.get("partition"),
+                "layer": entry.get("layer") or "",
+                "db": entry.get("db") or "",
+                "is_view": is_view,
+                "view_of": view_of}
     elif ddl:
         columns = _parse_ddl(ddl)
         meta = _ddl_meta(ddl)
         name = table or "(inline ddl)"
+        if re.match(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\b", ddl, re.I):
+            meta["is_view"] = True
     if not columns:
         return {"role": "unknown", "grain": [], "scd_hint": "",
                 "bus_matrix_cell": "", "canon_refs": [], "confidence": 0.0,
@@ -192,6 +209,27 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
         out["upsert_check"] = upsert
         if upsert["verdict"] == "type_debt_risk":
             signals.append(f"⚠ 类型债风险：可更新键模型 {upsert['key_model']}，键外无起止里程碑对")
+    rev_map = _reverse_edges() if (atlas and name in (atlas.get("tables") or {})) else {}
+    zc = zone_mod.zone_check_table(
+        name,
+        layer=meta.get("layer") or "",
+        db=meta.get("db") or "",
+        model=meta.get("model") or "",
+        partition=meta.get("partition") or "",
+        columns=columns,
+        is_view=bool(meta.get("is_view")),
+        view_of=meta.get("view_of") or "",
+        role=role["role"],
+        reverse_edges=rev_map.get(name, []),
+    )
+    out["zone_check"] = zc
+    if meta.get("is_view"):
+        out["is_view"] = True
+        out["view_of"] = meta.get("view_of") or ""
+        signals.append(f"ℹ 对外查询视图 → {meta.get('view_of') or '物理基表'}")
+    for d in zc.get("details") or []:
+        if d.get("level") == "violation":
+            signals.append(f"⚠ 分区违规：{d['evidence']}")
     out["signals"] = signals
     return out
 
@@ -347,12 +385,17 @@ def list_tables(layer: str = "", role: str = "") -> Dict:
         r = analyze_table(table=name)
         if role and r.get("role") != role:
             continue
+        zc = r.get("zone_check") or {}
         out.append({
             "table": name,
             "layer": lay,
             "role": r.get("role", "unknown"),
             "confidence": r.get("confidence", 0.0),
             "verdict": (r.get("upsert_check") or {}).get("verdict", ""),
+            "zone_verdict": zc.get("verdict", ""),
+            "zone_tier": zc.get("tier", ""),
+            "is_view": bool(meta.get("is_view")),
+            "view_of": meta.get("view_of") or "",
             "signals_count": len(r.get("signals") or []),
             "naming_misalignment": bool(r.get("naming_misalignment")),
             "declared": _is_declared(decl.get(name)),
@@ -388,25 +431,34 @@ def project_summary(scope: str = "modeling") -> Dict:
         rows = [r for r in rows if any(k in r["layer"] for k in modeling_layers)]
     by_role: Dict[str, int] = {}
     by_layer: Dict[str, Dict[str, int]] = {}
-    debt, mis, declared_tables = [], [], []
+    debt, mis, declared_tables, zone_viols = [], [], [], []
+    zone_tiers: Dict[str, int] = {}
+    view_count = 0
     for r in rows:
         by_role[r["role"]] = by_role.get(r["role"], 0) + 1
         by_layer.setdefault(r["layer"], {}).setdefault(r["role"], 0)
         by_layer[r["layer"]][r["role"]] += 1
-        if r["verdict"] == "type_debt_risk":
+        if r.get("is_view"):
+            view_count += 1
+        if r["verdict"] == "type_debt_risk" and not r.get("is_view"):
             debt.append(r["table"])
         if r["naming_misalignment"]:
             mis.append(r["table"])
         if r["declared"]:
             declared_tables.append(r["table"])
+        if r.get("zone_verdict") == "violation":
+            zone_viols.append(r["table"])
+            t_lbl = r.get("zone_tier") or "真违规"
+            zone_tiers[t_lbl] = zone_tiers.get(t_lbl, 0) + 1
     gov = check_governance(decl) if decl else []
     ov = matrix.overview(atlas)
     return {
         "scope": scope,
-        "counts": {"tables": len(rows), "by_role": by_role},
+        "counts": {"tables": len(rows), "views": view_count, "by_role": by_role},
         "by_layer": by_layer,
         "type_debt": {"count": len(debt), "tables": debt},
         "naming_misalignment": {"count": len(mis), "tables": mis},
+        "zone_violations": {"count": len(zone_viols), "by_tier": zone_tiers, "tables": zone_viols},
         "declarations": {
             "declared": len(declared_tables),
             "tables": declared_tables,
@@ -414,7 +466,7 @@ def project_summary(scope: str = "modeling") -> Dict:
         },
         "matrix": {"rows": ov["rows"], "cols": ov["cols"], "cells_hit": ov["cells_hit"],
                    "inconsistent_dims": len(ov["inconsistent_dims"])},
-        "note": "type_debt 只统计角色被判为事实表且键模型可更新的表；out_of_scope 不计。",
+        "note": "type_debt 只统计角色被判为事实表且键模型可更新的物理表（VIEW 委托基表不重复计）；out_of_scope 不计。",
     }
 
 
@@ -570,3 +622,62 @@ def corpus_status() -> Dict:
             "atlas": {"path": atlas or "", "configured": bool(atlas)},
             "missing": missing,
             "note": "原典与分析文档的区分来自加载来源；索引在首次检索时构建，同一进程内复用。"}
+
+
+# ---------- Tool 11：zone_check（0.5.0；架构分区合规 + 逆向边检查） ----------
+
+def zone_check(table: str = "", ddl: str = "", scope: str = "all") -> Dict:
+    """架构分区合规检查：单表模式（传 table/ddl）或全图谱模式（两者均为空）。"""
+    if table or ddl:
+        r = analyze_table(table=table, ddl=ddl)
+        zc = r.get("zone_check")
+        if zc:
+            return zc
+        # DDL 无列或未知表时做轻量名级判定
+        return zone_mod.zone_check_table(table or "(inline ddl)")
+    atlas = _atlas()
+    if not atlas:
+        return {"table_count": 0, "counts": {}, "violations": [], "note": "图谱未配置（设置 DIMCTX_ATLAS）"}
+    modeling_layers = ("DT 结果表", "DWD 明细", "DWS 汇总", "DIM 维表")
+    rev_map = _reverse_edges()
+    counts: Dict[str, int] = {"conform": 0, "warning": 0, "violation": 0}
+    tiers: Dict[str, int] = {}
+    violations: List[Dict] = []
+    tables = atlas.get("tables") or {}
+    scanned = 0
+    for name in sorted(tables):
+        meta = tables[name] or {}
+        lay = meta.get("layer") or "未分层"
+        if scope == "modeling" and not any(k in lay for k in modeling_layers):
+            continue
+        scanned += 1
+        role = ""
+        if "DIM" in lay and (meta.get("columns") or {}):
+            p = profiler.profile_table(name, meta.get("columns") or {})
+            role = detector.classify_role(p).get("role", "")
+        zc = zone_mod.zone_check_table(
+            name,
+            layer=lay,
+            db=meta.get("db") or "",
+            model=meta.get("model") or "",
+            partition=meta.get("partition") or "",
+            columns=meta.get("columns") or {},
+            is_view=bool(meta.get("is_view")),
+            view_of=meta.get("view_of") or "",
+            role=role,
+            reverse_edges=rev_map.get(name, []),
+        )
+        v = zc["verdict"]
+        counts[v] = counts.get(v, 0) + 1
+        if zc.get("tier"):
+            tiers[zc["tier"]] = tiers.get(zc["tier"], 0) + 1
+        if v == "violation":
+            violations.append(zc)
+    return {
+        "scope": scope,
+        "table_count": scanned,
+        "counts": counts,
+        "tier_counts": tiers,
+        "violations": violations[:200],
+        "truncated": len(violations) > 200,
+    }

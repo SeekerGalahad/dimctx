@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.0] — 2026-12-01
+
+按 25 号全量分区重判 + 26 号 mdop 认知校准新增分区合规维度、视图/物理表解耦与字段识别修复：
+
+### 新增
+- `core/zone.py` + 第 11 个 MCP 工具 `zone_check(table="", ddl="", scope="all")` — 检查实线区临时/影子表（含 `_temp_partition`）、DIM 层事实、ODS 无分区、ODS 域内 `dws_iot_*` 跨层命名错位与血缘白名单 `ALLOWED_FLOWS` 逆向边。
+- `analyze_table` 同步输出 `zone_check` 结构化字段与 `⚠ 分区违规：` / `ℹ 对外查询视图 →` 信号；当查询对象为 `is_view=true` 视图时自动携带 `is_view`/`view_of`，并将 `upsert_check` 与 `bus_matrix` 单表视图委托至 `view_of` 物理基表，避免误判或漏检。
+- `list_tables` 增补 `is_view`/`view_of`/`zone_verdict`/`zone_tier`；`project_summary` 新增 `zone_violations` 汇总与 `views` 计数（`type_debt` 排除视图避免物理表与视图双计数）。
+
+### 修复
+- `core/profiler.py`：`measure` 正则补入 `ct` 后缀（`retest_ct` 正确识别为度量）；`code` 正则纳入 `stationType\d+` 十槽工位编码。
+- `core/matrix.py`：`dt_rows` 排除 `is_view` 视图与 `_partition$` 临时分区表，`build_grid` 过滤 `_qty`/`_ct` 等度量列并折叠 `stationType1..10` 为单一逻辑维度 `station`。
+
 ## [0.4.0] — 2026-11-29
 
 四个新工具，全部只增不改（既有五个工具的输入与返回结构一字未动）——供 IDE 插件免于「逐表调用 416 次」的聚合面。

@@ -163,6 +163,17 @@ def build_server():
         """语料现状：索引篇数、来源分布、各目录条目数、缺失配置。"""
         return json.dumps(tools.corpus_status(), ensure_ascii=False)
 
+    @mcp.tool()
+    def zone_check(table: str = "", ddl: str = "", scope: str = "all") -> str:
+        """架构分区合规检查：识别实线区临时/影子表、DIM 层事实、ODS 无分区及逆向血缘边（table/ddl 均为空时扫全图谱）。
+
+        Args:
+            table: 图谱表名。
+            ddl: 内联 CREATE TABLE/VIEW 文本。
+            scope: 全图谱模式下的范围（all 或 modeling）。
+        """
+        return json.dumps(tools.zone_check(table=table, ddl=ddl, scope=scope), ensure_ascii=False)
+
     return mcp
 
 

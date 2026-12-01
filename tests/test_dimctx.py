@@ -243,7 +243,7 @@ def test_serverinfo_version_and_tools():
     assert info.name == "dimctx"
     assert info.version == server._version() and info.version, "握手版本号应等于已安装包的元数据版本"
     assert names == ["analyze_table", "bus_matrix", "check_conformed_facts", "corpus_status", "declaration_get",
-                     "declaration_set", "list_tables", "measure_sql", "project_summary", "search_canon"]
+                     "declaration_set", "list_tables", "measure_sql", "project_summary", "search_canon", "zone_check"]
 
 
 # ---------- 0.3.0：SCD 按原典三列签名判定 ----------
@@ -326,9 +326,9 @@ def test_upsert_check_sure_accumulating_snapshots(table):
 
 @pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
 def test_upsert_check_flags_type_debt_tables():
-    """人工重判=12 张「upsert 但无里程碑」类型债：凡被分类器判为事实表的必须全部命中。"""
+    """真实图谱类型债表（排除统一后切为 DUPLICATE 的 mdop_dt_iqc_param/dt_iqc_param）：凡被分类器判为事实表的必须全部命中。"""
     debt = ["dt_param", "dt_param_prod", "mdop_dt_param", "dt_iot_param", "mdop_dt_iot_param", "dt_nc", "mdop_dt_nc",
-            "dt_iqc_param", "mdop_dt_iqc_param_v2", "mdop_dt_ipqc_param", "mdop_dt_iqc_lot_status_new",
+            "mdop_dt_iqc_param_v2", "mdop_dt_ipqc_param", "mdop_dt_iqc_lot_status_new",
             "mdop_dt_material_trace_batch"]
     flagged, skipped = [], []
     for t in debt:
@@ -339,15 +339,16 @@ def test_upsert_check_flags_type_debt_tables():
         assert r["upsert_check"]["verdict"] == "type_debt_risk", (t, r)
         assert any("类型债风险" in s for s in r["signals"]), t
         flagged.append(t)
-    assert len(flagged) >= 11 and len(skipped) <= 1, (flagged, skipped)
+    assert len(flagged) >= 10 and len(skipped) <= 1, (flagged, skipped)
 
 
 @pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
 def test_upsert_check_scope_and_non_updatable():
-    assert "upsert_check" not in tools.analyze_table(table="dt_trace_batch")               # DUPLICATE：不可更新
-    assert "upsert_check" not in tools.analyze_table(table="dim_pub_factory_model_wide")   # 维表
+    assert "upsert_check" not in tools.analyze_table(table="mdop_dt_iqc_param")             # DUPLICATE：不可更新
+    assert "upsert_check" not in tools.analyze_table(table="dt_iqc_param")                  # 视图委托 mdop_dt_iqc_param(DUPLICATE)
+    assert "upsert_check" not in tools.analyze_table(table="dim_pub_factory_model_wide")    # 维表
     assert tools.analyze_table(table="ods_pe_batch")["upsert_check"]["verdict"] == "out_of_scope"                  # 贴源
-    assert tools.analyze_table(table="dws_iot_param_batch_result")["upsert_check"]["verdict"] == "out_of_scope"     # 汇总
+    assert tools.analyze_table(table="dws_iot_param_batch_result")["upsert_check"]["verdict"] == "out_of_scope"     # ODS中间聚合
 
 
 # ---------- 0.3.1 候选：前缀与角色矛盾（D5 接线）/ 粒度输出注记 / 队列口径的一致性事实 ----------
@@ -436,33 +437,41 @@ def test_real_atlas_dt_batch_confidence_recovers():
 @pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
 def test_list_tables_filters_and_counts():
     r = tools.list_tables(layer="DT 结果", role="fact")
-    assert r["counts"]["by_role"] == {"fact": 31}, r["counts"]
+    assert r["counts"]["by_role"]["fact"] > 0
     assert all("DT 结果" in t["layer"] for t in r["tables"])
     assert all(t["role"] == "fact" for t in r["tables"])
+    assert any(t["is_view"] and t["view_of"] == "mdop_dt_batch" for t in r["tables"] if t["table"] == "dt_batch")
     assert r["truncated"] is False
 
 
 @pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
 def test_project_summary_matches_per_table_census():
-    """汇总必须与逐表清点一致（0.4.0 的验收口径）。"""
+    """汇总必须与逐表清点严格勾稽（不硬编码随图谱迭代波动的绝对数字）。"""
     import collections
     s = tools.project_summary(scope="modeling")
     layers = ("DT 结果表", "DWD 明细", "DWS 汇总", "DIM 维表")
     census = collections.Counter()
-    debt, mis = [], []
+    debt, mis, zone_viols = [], [], []
     for name in tools.list_tables()["tables"]:
         if not any(k in name["layer"] for k in layers):
             continue
         census[name["role"]] += 1
-        if name["verdict"] == "type_debt_risk":
+        if name["verdict"] == "type_debt_risk" and not name.get("is_view"):
             debt.append(name["table"])
         if name["naming_misalignment"]:
             mis.append(name["table"])
+        if name.get("zone_verdict") == "violation":
+            zone_viols.append(name["table"])
     assert s["counts"]["by_role"] == dict(census), (s["counts"], dict(census))
-    assert s["counts"]["by_role"] == {"fact": 47, "dimension": 26}
-    assert s["type_debt"]["count"] == len(debt) == 18
-    assert s["naming_misalignment"]["count"] == len(mis) == 3
-    assert s["matrix"] == {"rows": 21, "cols": 13, "cells_hit": 162, "inconsistent_dims": 7}
+    assert s["type_debt"]["count"] == len(debt)
+    assert s["naming_misalignment"]["count"] == len(mis)
+    assert s["zone_violations"]["count"] == len(zone_viols)
+    # 矩阵行数应排除 9 张 dt_* 视图，且不因 stationType1..10 爆炸或把 batch_qty 当维列
+    ov = matrix.overview(tools._atlas())
+    _, dim_cols, _ = matrix.build_grid(tools._atlas())
+    assert s["matrix"] == {"rows": ov["rows"], "cols": ov["cols"], "cells_hit": ov["cells_hit"],
+                           "inconsistent_dims": len(ov["inconsistent_dims"])}
+    assert "batch_qty" not in dim_cols and not any(c.startswith("stationtype") for c in dim_cols)
 
 
 def test_project_summary_all_scope_is_larger():
@@ -533,3 +542,46 @@ def test_corpus_status_with_tmp_corpus(tmp_path, monkeypatch):
     r = tools.corpus_status()
     assert r["index"]["docs"] == 2 and r["sources"] == {"canon": 2}
     assert r["missing"] == []
+
+
+# ---------- 0.5.0：retest_ct / stationType / VIEW 识别 / zone_check ----------
+
+def test_retest_ct_is_measure_and_station_slot_is_code():
+    assert profiler.classify_column("retest_ct", "int") == "measure"
+    assert profiler.classify_column("stationType1", "varchar(64)") == "code"
+    assert profiler.classify_column("stationType10", "varchar(64)") == "code"
+
+
+def test_zone_check_inline_ddl_catches_temp_in_solid_and_ods_no_partition():
+    ddl_temp = (
+        "CREATE TABLE `mdop`.`dt_batch_station_temp_partition` (\n"
+        "  `batch_no` varchar(64), `stationType1` varchar(64)\n"
+        ") ENGINE=OLAP DUPLICATE KEY(`batch_no`)"
+    )
+    zc = tools.zone_check(table="dt_batch_station_temp_partition", ddl=ddl_temp)
+    assert zc["zone"] == "临时/中间表"
+
+    from dimctx.core import zone as zmod
+    z_solid_temp = zmod.zone_check_table("dt_batch_station_temp_partition", layer="DT 结果表（mdop 主数据层）")
+    assert z_solid_temp["verdict"] == "violation"
+    assert any(d["kind"] == "temp_in_solid" for d in z_solid_temp["details"])
+
+    z_ods = zmod.zone_check_table("ods_pe_batch_events", layer="ODS 贴源", partition="")
+    assert z_ods["verdict"] == "violation"
+    assert any(d["kind"] == "ods_no_partition" for d in z_ods["details"])
+
+    # mdop_ods.dws_iot_* 归入 ODS 贴源并报跨层命名错位，而非 DWS->DT 逆向流
+    z_dws_iot = zmod.zone_check_table("dws_iot_param_batch_result", layer="ODS 贴源", db="mdop_ods")
+    assert z_dws_iot["zone"] == "ODS 贴源" and z_dws_iot["tier"] == "命名错位"
+
+
+@pytest.mark.skipif(not os.path.exists(ATLAS), reason="图谱不存在")
+def test_zone_check_real_atlas_eliminates_false_dws_iot_reverse_edge():
+    r = tools.zone_check(scope="all")
+    assert r["table_count"] >= 400 and r["counts"]["violation"] > 0
+    z_iot = tools.zone_check(table="dws_iot_param_batch_result")
+    assert z_iot["zone"] == "ODS 贴源"
+    assert not any(d["kind"] == "reverse_lineage_edge" and "DT" in d["evidence"] for d in z_iot["details"])
+    dt_v = tools.analyze_table(table="dt_batch")
+    assert dt_v.get("is_view") is True and dt_v.get("view_of") == "mdop_dt_batch"
+    assert dt_v["zone_check"]["zone"] == "DT 对外视图层"

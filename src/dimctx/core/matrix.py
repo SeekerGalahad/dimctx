@@ -16,6 +16,15 @@ DIM_WORDS = ("station", "factory", "base", "process", "material", "supplier",
 TIME_ANCHOR_RE = re.compile(r"^ptime$|_(date|time)$", re.I)
 ENG_COLS = {"created_by", "updated_by", "created_time", "updated_time", "etl_time",
             "ptime", "batch_log_id", "id"}
+MEASURE_COL_RE = re.compile(r"_(qty|quantity|ct|count|cnt|amount|value|num)$", re.I)
+
+
+def norm_dim_base(col: str) -> str:
+    """归一化维度列基名；stationType1..10 十槽折叠为单一逻辑工位维 station。"""
+    base = re.sub(r"_?(id|code|name|key)$", "", col.lower())
+    if re.match(r"^stationtype\d+$", base):
+        return "station"
+    return base
 
 
 def load_atlas(path: str) -> Optional[Dict]:
@@ -39,10 +48,11 @@ def pick_column(bases: Dict[str, Tuple[str, str]], dc: str) -> Optional[Tuple[st
 
 
 def dt_rows(atlas: Dict) -> List[str]:
-    """DT 结果层表（排除 shadow/bak/temp 变体）。"""
+    """DT 结果层物理表（排除 VIEW 别名与 shadow/bak/temp/partition 变体）。"""
     return sorted(n for n, i in atlas["tables"].items()
-                  if re.match(r"^(mdop_)?dt_", n) and "DT 结果" in (i.get("layer") or "")
-                  and not re.search(r"shadow|_bak$|_temp$|_new$|_v2$|_xm4$|_uk$|_dup$", n))
+                  if not (i or {}).get("is_view")
+                  and re.match(r"^(mdop_)?dt_", n) and "DT 结果" in ((i or {}).get("layer") or "")
+                  and not re.search(r"shadow|_bak$|_temp$|_new$|_v2$|_xm4$|_uk$|_dup$|_partition$", n))
 
 
 def build_grid(atlas: Dict) -> Tuple[List[str], List[str], Dict[str, Dict]]:
@@ -54,9 +64,9 @@ def build_grid(atlas: Dict) -> Tuple[List[str], List[str], Dict[str, Dict]]:
         cols = tables[n].get("columns") or {}
         has_time[n] = any(TIME_ANCHOR_RE.search(c) for c in cols)
         for c in cols:
-            if c.lower() in ENG_COLS:
+            if c.lower() in ENG_COLS or MEASURE_COL_RE.search(c):
                 continue
-            base = re.sub(r"_?(id|code|name|key)$", "", c.lower())
+            base = norm_dim_base(c)
             if base in ENG_COLS:
                 continue
             for w in DIM_WORDS:
@@ -70,7 +80,9 @@ def build_grid(atlas: Dict) -> Tuple[List[str], List[str], Dict[str, Dict]]:
         cols = tables[n].get("columns") or {}
         bases = {}
         for c, meta in cols.items():
-            base = re.sub(r"_?(id|code|name|key)$", "", c.lower())
+            if c.lower() in ENG_COLS or MEASURE_COL_RE.search(c):
+                continue
+            base = norm_dim_base(c)
             bases.setdefault(base, (meta.get("type", "?"), c))
         grid[n] = {}
         for dc in dim_cols:
@@ -82,16 +94,19 @@ def build_grid(atlas: Dict) -> Tuple[List[str], List[str], Dict[str, Dict]]:
 
 
 def table_view(atlas: Dict, table: str) -> Optional[Dict]:
-    """单表矩阵视图：全部格值 + evidence 列名/类型。"""
+    """单表矩阵视图：全部格值 + evidence 列名/类型（若 table 为 VIEW，委托其 view_of 物理基表）。"""
     rows, dim_cols, grid = build_grid(atlas)
-    if table not in grid:
+    info = (atlas.get("tables") or {}).get(table) or {}
+    lookup = (info.get("view_of") or table) if info.get("is_view") else table
+    if lookup not in grid:
         return None
     cells = []
     for dc in dim_cols:
-        v = grid[table][dc]
+        v = grid[lookup][dc]
         cells.append({"dim": dc, "cell": "✓" if v else "空",
                       "column": v[1] if v else "", "type": v[0] if v else ""})
-    return {"table": table, "cells": cells, "hits": sum(1 for c in cells if c["cell"] == "✓")}
+    return {"table": table, "view_of": lookup if lookup != table else "",
+            "cells": cells, "hits": sum(1 for c in cells if c["cell"] == "✓")}
 
 
 def dimension_view(atlas: Dict, dim: str) -> Dict:

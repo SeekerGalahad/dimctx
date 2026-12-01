@@ -1,6 +1,6 @@
 # STATE — dimctx
 
-- 状态：✅ **0.1.0–0.4.0 已发布**（GitHub + PyPI，AGPL-3.0-or-later）；**十个工具**；mcp 1.x / 2.x 双代兼容
+- 状态：✅ **0.1.0–0.5.0 已就绪**（GitHub + PyPI，AGPL-3.0-or-later）；**十一个工具**；mcp 1.x / 2.x 双代兼容
 - 包名：**dimctx**（dimensional modeling context provider）
 - 数据边界：语料零分发（`DIMCTX_CANON_DIR` / `DIMCTX_ANALYSIS_DIR` 用户自备，可多目录）、无网络出口、无遥测、不做托管
 
@@ -14,6 +14,7 @@
 | 0.3.1 | 2026-11-29 | `naming_misalignment`（判为事实表却戴 dim_ 前缀）；`grain_note`（grain 是列级候选，原典要求业务术语粒度声明）；一致性事实补队列口径用例 |
 | 0.3.2 | 2026-11-29 | 修列词表次序缺陷：度量后缀排在批次子串之前，`batch_qty`/`batch_count` 不再被判成批次列（416 表零角色翻转，`dt_batch` 置信度 0.12→0.70） |
 | 0.4.0 | 2026-11-29 | 四个新工具（`project_summary` / `list_tables` / `declaration_get`+`declaration_set` / `corpus_status`），只增不改；声明文件与 bus-matrix-workbench 字节兼容；图谱加 mtime 缓存 |
+| 0.5.0 | 2026-12-01 | `core/zone.py` + `zone_check` 第 11 工具；`profiler.py` 补 `_ct`/`stationTypeN`；`matrix.py` 去视图/去度量/折叠工位槽；`analyze_table` 支持 `is_view` 物理委托与 `zone_check` 信号 |
 
 ## 判据实绩（先登记后执行）
 
