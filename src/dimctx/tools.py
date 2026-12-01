@@ -6,7 +6,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from .core import canon as canon_mod
-from .core import complexity, detector, matrix, profiler, zone as zone_mod
+from .core import complexity, config as config_mod, detector, matrix, profiler, zone as zone_mod
 
 _INDEX = None
 _REV_CACHE: Dict[str, Any] = {"path": None, "mtime": None, "rev": {}}
@@ -246,6 +246,7 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
         if upsert["verdict"] == "type_debt_risk":
             signals.append(f"⚠ 类型债风险：可更新键模型 {upsert['key_model']}，键外无起止里程碑对")
     rev_map = _reverse_edges() if (atlas and name in (atlas.get("tables") or {})) else {}
+    rule_levels = config_mod.load_rule_levels(_atlas_path())
     zc = zone_mod.zone_check_table(
         name,
         layer=meta.get("layer") or "",
@@ -257,6 +258,7 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
         view_of=meta.get("view_of") or "",
         role=role["role"],
         reverse_edges=rev_map.get(name, []),
+        rule_levels=rule_levels,
     )
     out["zone_check"] = zc
     if meta.get("is_view"):
@@ -693,12 +695,13 @@ def zone_check(table: str = "", ddl: str = "", scope: str = "all") -> Dict:
         if zc:
             return zc
         # DDL 无列或未知表时做轻量名级判定
-        return zone_mod.zone_check_table(table or "(inline ddl)")
+        return zone_mod.zone_check_table(table or "(inline ddl)", rule_levels=config_mod.load_rule_levels(_atlas_path()))
     atlas = _atlas()
     if not atlas:
         return {"table_count": 0, "counts": {}, "violations": [], "note": "图谱未配置（设置 DIMCTX_ATLAS）"}
     modeling_layers = ("DT 结果表", "DWD 明细", "DWS 汇总", "DIM 维表")
     rev_map = _reverse_edges()
+    rule_levels = config_mod.load_rule_levels(_atlas_path())
     counts: Dict[str, int] = {"conform": 0, "warning": 0, "violation": 0}
     tiers: Dict[str, int] = {}
     violations: List[Dict] = []
@@ -725,6 +728,7 @@ def zone_check(table: str = "", ddl: str = "", scope: str = "all") -> Dict:
             view_of=meta.get("view_of") or "",
             role=role,
             reverse_edges=rev_map.get(name, []),
+            rule_levels=rule_levels,
         )
         v = zc["verdict"]
         counts[v] = counts.get(v, 0) + 1

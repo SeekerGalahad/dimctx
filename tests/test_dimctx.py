@@ -658,3 +658,36 @@ def test_051_skip_historical_view_to_result_reverse_edge_and_optional_dt_physica
     assert z_direct["verdict"] == "conform"
     assert "可选" in z_direct["convention_note"]
 
+
+def test_p0_config_rule_levels_and_bridge_fact_detector(tmp_path, monkeypatch):
+    # 1) 多批号血缘/桥接无度量事实表不再误判为 dimension
+    p = profiler.profile_table(
+        "dt_material_trace_batch",
+        {
+            "product_batch_no": {"type": "varchar(64)", "comment": ""},
+            "material_supplier_batch_no": {"type": "varchar(64)", "comment": ""},
+            "material_code": {"type": "varchar(64)", "comment": ""},
+            "process_code": {"type": "varchar(32)", "comment": ""},
+            "etl_time": {"type": "datetime", "comment": ""},
+        },
+    )
+    role = detector.classify_role(p)
+    assert role["role"] == "fact"
+
+    # 2) 可配置规则级别（.dimctx/config.yaml）
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "rules:\n"
+        "  ods_no_partition: ignore\n"
+        "  naming_misalignment: violation\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DIMCTX_CONFIG", str(cfg))
+    from dimctx.core import config as cmod, zone as zmod
+    levels = cmod.load_rule_levels()
+    z_ods = zmod.zone_check_table("ods_pe_batch_events", layer="ODS 贴源", partition="", rule_levels=levels)
+    assert z_ods["verdict"] == "conform"
+    z_dws = zmod.zone_check_table("dws_iot_param_batch_result", layer="ODS 贴源", db="mdop_ods", rule_levels=levels)
+    assert z_dws["verdict"] == "violation"
+
+

@@ -108,6 +108,7 @@ def zone_check_table(
     view_of: str = "",
     role: str = "",
     reverse_edges: Optional[List[Dict[str, Any]]] = None,
+    rule_levels: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """检查单表的架构分区合规性，返回结构化判定（conform / warning / violation）。"""
     eff_layer = _infer_layer_for_ddl(name, layer)
@@ -116,15 +117,19 @@ def zone_check_table(
     details: List[Dict[str, str]] = []
     verdict = "conform"
     tier = ""
+    levels = rule_levels or {}
 
     def flag(kind: str, evidence: str, level: str = "violation", t_label: str = "真违规") -> None:
         nonlocal verdict, tier
-        details.append({"kind": kind, "evidence": evidence, "level": level})
-        if level == "violation":
+        eff_level = levels.get(kind, level)
+        if eff_level == "ignore":
+            return
+        details.append({"kind": kind, "evidence": evidence, "level": eff_level})
+        if eff_level == "violation":
             verdict = "violation"
             if not tier or t_label == "真违规":
                 tier = t_label
-        elif level == "warning" and verdict == "conform":
+        elif eff_level == "warning" and verdict == "conform":
             verdict = "warning"
             if not tier:
                 tier = t_label

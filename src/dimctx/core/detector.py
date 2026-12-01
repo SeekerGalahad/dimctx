@@ -55,6 +55,9 @@ def classify_role(p: Dict[str, Any]) -> Dict[str, Any]:
     if batches:
         fact_score += 1.5
         signals.append(f"批次列{batches[:2]}")
+        if len(batches) >= 2 and p["desc_ratio"] < 0.12:
+            fact_score += 2.5
+            signals.append("多批号血缘/桥接事实")
     if p["numeric_ratio"] >= 0.25:
         fact_score += 0.5
     if p["n_cols"] > 25:

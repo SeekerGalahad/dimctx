@@ -15,7 +15,7 @@
 | 0.3.2 | 2026-11-29 | 修列词表次序缺陷：度量后缀排在批次子串之前，`batch_qty`/`batch_count` 不再被判成批次列（416 表零角色翻转，`dt_batch` 置信度 0.12→0.70） |
 | 0.4.0 | 2026-11-29 | 四个新工具（`project_summary` / `list_tables` / `declaration_get`+`declaration_set` / `corpus_status`），只增不改；声明文件与 bus-matrix-workbench 字节兼容；图谱加 mtime 缓存 |
 | 0.5.0 | 2026-12-01 | `core/zone.py` + `zone_check` 第 11 工具；`profiler.py` 补 `_ct`/`stationTypeN`；`matrix.py` 去视图/去度量/折叠工位槽；`analyze_table` 支持 `is_view` 物理委托与 `zone_check` 信号 |
-| 0.5.1 | 2026-12-01 | 修复 `zone.py` 过滤历史 `DT 对外视图层→DT 结果表` 切表边、`detector.py` `AUDIT_TIME` 补 `created_time/updated_time`、`tools.py` 支持内联 `CREATE VIEW` 列解析及 `declaration_set` 保留 `zone` 与工作台扩展行；并明确 `dt_*` 视图代理 vs 直用 `dt_*` 结果表属可选约定非硬性约束 |
+| 0.5.1 | 2026-12-01 | 修复 `zone.py` 过滤历史 `DT 对外视图层→DT 结果表` 切表边、`detector.py` `AUDIT_TIME` 补 `created_time/updated_time`、`tools.py` 支持内联 `CREATE VIEW` 列解析及 `declaration_set` 保留 `zone` 与工作台扩展行；新增 `core/config.py` 可配置规则级别（`.dimctx/config.yaml` / `DIMCTX_CONFIG`）并修复多批号血缘/桥接事实表误判为 `dimension` 的盲区；明确 `dt_*` 视图代理 vs 直用 `dt_*` 结果表属可选约定非硬性约束 |
 
 ## 判据实绩（先登记后执行）
 
