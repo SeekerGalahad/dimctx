@@ -188,6 +188,7 @@ def zone_check_table(
         "tier": tier,
         "is_view": bool(is_view),
         "view_of": view_of or "",
+        "convention_note": "dt_* 视图代理 vs 直用 dt_* 物理结果表属可选工程约定，非硬性约束。",
         "details": details,
     }
 
@@ -208,6 +209,8 @@ def detect_reverse_edges(atlas: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]
         sz, tz = zone_map[s], zone_map[t]
         if sz == tz or "未分层" in (sz, tz) or "ETL 框架" in (sz, tz):
             continue
+        if sz == "DT 对外视图层" and tz == "DT 结果表（mdop 主数据层）":
+            continue  # 迁移脚本历史切表边（CREATE VIEW dt_* → mdop_dt_*），非运行期逆流
         if (sz, tz) not in ALLOWED_FLOWS:
             methods = edge.get("methods") or []
             item = {

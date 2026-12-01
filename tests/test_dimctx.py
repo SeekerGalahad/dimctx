@@ -585,3 +585,76 @@ def test_zone_check_real_atlas_eliminates_false_dws_iot_reverse_edge():
     dt_v = tools.analyze_table(table="dt_batch")
     assert dt_v.get("is_view") is True and dt_v.get("view_of") == "mdop_dt_batch"
     assert dt_v["zone_check"]["zone"] == "DT 对外视图层"
+
+
+# ---------- 0.5.1：4 处对抗审查修复 + dt_* 物理/视图可选约定 ----------
+
+def test_051_audit_time_excludes_created_updated_time():
+    p = profiler.profile_table(
+        "dim_iot_param_mapping",
+        {
+            "id": {"type": "bigint", "comment": ""},
+            "param_code": {"type": "varchar(64)", "comment": ""},
+            "param_name": {"type": "varchar(64)", "comment": ""},
+            "created_time": {"type": "datetime", "comment": ""},
+            "updated_time": {"type": "datetime", "comment": ""},
+        },
+    )
+    assert detector.business_time_cols(p) == []
+    role = detector.classify_role(p)
+    assert role["role"] == "dimension"
+
+
+def test_051_inline_create_view_parses_columns():
+    ddl = (
+        "CREATE OR REPLACE VIEW `dt_batch` (`batch_no`, `process_code`, `retest_ct`) AS "
+        "SELECT `batch_no`, `process_code`, `retest_ct` FROM `mdop_dt_batch`"
+    )
+    r = tools.analyze_table(table="dt_batch_inline_test", ddl=ddl)
+    assert r["role"] != "unknown"
+    assert r["zone_check"]["is_view"] is True
+
+
+def test_051_declaration_set_preserves_zone_and_extras(tmp_path, monkeypatch):
+    decl_file = tmp_path / "declaration.yaml"
+    decl_file.write_text(
+        'tables:\n'
+        '  dt_batch:\n'
+        '    process: "投产"\n'
+        '    grain: "一行=一批次工序"\n'
+        '    facts: "retest_ct"\n'
+        '    zone: "DT"\n'
+        '    matrix_grid: "✓,✓"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DIMCTX_DECLARATION", str(decl_file))
+    tools.declaration_set(table="dt_batch", facts="retest_ct,batch_qty")
+    saved = decl_file.read_text(encoding="utf-8")
+    assert 'zone: "DT"' in saved
+    assert 'matrix_grid: "✓,✓"' in saved
+    got = tools.declaration_get(table="dt_batch")
+    assert got["tables"]["dt_batch"].get("zone") == "DT"
+
+
+def test_051_skip_historical_view_to_result_reverse_edge_and_optional_dt_physical():
+    from dimctx.core import zone as zmod
+
+    atlas = {
+        "tables": {
+            "dt_batch": {"layer": "DT 对外视图层", "db": "mdop", "is_view": True, "view_of": "mdop_dt_batch"},
+            "mdop_dt_batch": {"layer": "DT 结果表（mdop 主数据层）", "db": "mdop", "is_view": False},
+            "dt_direct_fact": {"layer": "DT 结果表（mdop 主数据层）", "db": "mdop", "is_view": False},
+        },
+        "lineage": {
+            "clean_edges": [
+                {"from": "dt_batch", "to": "mdop_dt_batch", "methods": ["sqlglot"]},
+            ]
+        },
+    }
+    rev = zmod.detect_reverse_edges(atlas)
+    assert "dt_batch" not in rev and "mdop_dt_batch" not in rev
+    # 结果表直接用 dt_* 而非 mdop_dt_* + VIEW 同样合规（可选约定，非硬性约束）
+    z_direct = zmod.zone_check_table("dt_direct_fact", layer="DT 结果表（mdop 主数据层）", is_view=False)
+    assert z_direct["verdict"] == "conform"
+    assert "可选" in z_direct["convention_note"]
+

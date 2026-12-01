@@ -146,16 +146,17 @@ def build_server():
         return json.dumps(tools.declaration_get(table=table), ensure_ascii=False)
 
     @mcp.tool()
-    def declaration_set(table: str, process: str = "", grain: str = "", facts: str = "") -> str:
-        """写入/更新一张事实表的声明（业务过程、粒度、指标）。格式与 bus-matrix-workbench 兼容。
+    def declaration_set(table: str, process: str = "", grain: str = "", facts: str = "", zone: str = "") -> str:
+        """写入/更新一张事实表的声明（业务过程、粒度、指标、可选分区）。格式与 bus-matrix-workbench 兼容。
 
         Args:
             table: 事实表名。
             process: 所属业务过程（规划矩阵的行）。
             grain: 粒度声明，用业务术语写「一行代表…」（键列清单不能代替）。
             facts: 指标清单，逗号分隔。
+            zone: 可选架构分区声明（如 DT/DWD/DWS/DIM）。
         """
-        return json.dumps(tools.declaration_set(table=table, process=process, grain=grain, facts=facts),
+        return json.dumps(tools.declaration_set(table=table, process=process, grain=grain, facts=facts, zone=zone),
                           ensure_ascii=False)
 
     @mcp.tool()

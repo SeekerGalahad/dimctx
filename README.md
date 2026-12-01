@@ -10,19 +10,20 @@
 AI 写 SQL/DDL 时会瞎编建模决策：分不清事实和维度、猜不准粒度、不知道哪些维度该跨表一致。
 `dimctx` 把这些判断交给确定性引擎 + 你自己的方法论语料。
 
-五个工具：
+十一个工具：
 
 | 工具 | 作用 |
 |---|---|
-| `analyze_table` | 判定表角色（fact/dimension）、粒度键、SCD 建议（按原典 Type 2 三列签名）、总线矩阵格值；事实表用了可更新键模型时附类型债检查（见下）；判为事实表却戴 `dim_` 前缀时给出 `naming_misalignment` |
+| `analyze_table` | 判定表角色（fact/dimension）、粒度键、SCD 建议（按原典 Type 2 三列签名）、总线矩阵格值；支持内联 `CREATE VIEW` 与物理委托；事实表用了可更新键模型时附类型债检查；判为事实表却戴 `dim_` 前缀时给出 `naming_misalignment` |
 | `search_canon` | 检索**你自备**的建模语料（本地 markdown，可配多个目录） |
 | `bus_matrix` | 总线矩阵查询（单表格值 / 单维度实现 / 全库概览） |
 | `measure_sql` | 度量下游取数复杂度（CASE WHEN / JOIN 深度 / 子查询 / 聚合嵌套） |
 | `check_conformed_facts` | **一致性事实检查**：同名度量在多张事实表出现时，定义/单位/过滤/时间口径必须完全一致；不兼容则按原典须改名 |
 | `project_summary` | 项目级汇总：各层角色分布、类型债清单、命名矛盾、声明缺口、矩阵规模（IDE 概览磁贴用，一次调用拿到全部） |
 | `list_tables` | 逐表摘要清单（角色/置信度/行更新判定/命名矛盾/是否已声明），可按层与角色收窄 |
-| `declaration_get` / `declaration_set` | 读写粒度/业务过程/指标声明，并给出三条治理缺口；**格式与 bus-matrix-workbench 字节兼容** |
+| `declaration_get` / `declaration_set` | 读写粒度/业务过程/指标/可选分区声明（保留 `zone` 与工作台扩展格列），并给出三条治理缺口；**格式与 bus-matrix-workbench 字节兼容** |
 | `corpus_status` | 语料现状：索引篇数、原典/分析来源分布、各目录条目数、未配置项 |
+| `zone_check` | 架构分区合规 + 逆向血缘边检查（区分历史切表边与运行期逆流；`dt_*` 视图代理 vs 直用 `dt_*` 结果表视为可选工程约定而非硬性约束） |
 
 `analyze_table` 遇到「事实表 + 可更新键模型（Doris `UNIQUE` / `PRIMARY KEY`）」时多给一项 `upsert_check`。
 原典：三型事实表里只有累积快照的行应被更新，判据是每个关键里程碑有一个日期外键——所以只看**键外的业务时间列**：

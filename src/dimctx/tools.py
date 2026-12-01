@@ -109,15 +109,51 @@ def _split_top(body: str) -> List[str]:
     return out
 
 
+def _parse_view_cols(ddl: str) -> Dict[str, Dict]:
+    """解析 CREATE [OR REPLACE] VIEW 的显式列清单或 SELECT 投影列，避免内联视图返回 unknown。"""
+    cols: Dict[str, Dict] = {}
+    hdr = re.match(
+        r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:[`\"\w]+\.)?[`\"]?([A-Za-z_][\w]*)[`\"]?\s*\((.*?)\)\s+AS\b",
+        ddl,
+        re.S | re.I,
+    )
+    if hdr:
+        for item in _split_top(hdr.group(2)):
+            cname = item.strip().strip("`\"").split()[0] if item.strip() else ""
+            if cname and cname.upper() not in _DDL_SKIP:
+                cols[cname] = {"type": "unknown", "comment": ""}
+        if cols:
+            return cols
+
+    sel = re.search(r"\bAS\s+SELECT\s+(.*?)\bFROM\b", ddl, re.S | re.I)
+    if sel:
+        for expr in _split_top(sel.group(1)):
+            e = expr.strip()
+            if not e or e == "*" or e.endswith(".*"):
+                continue
+            as_m = re.search(r"\bAS\s+[`\"]?([A-Za-z_][\w]*)[`\"]?\s*$", e, re.I)
+            if as_m:
+                cname = as_m.group(1)
+            else:
+                tail = re.split(r"\s+", e)[-1].strip("`\"")
+                cname = tail.split(".")[-1]
+            if re.match(r"^[A-Za-z_][\w]*$", cname) and cname.upper() not in _DDL_SKIP:
+                cols[cname] = {"type": "unknown", "comment": ""}
+    return cols
+
+
 def _parse_ddl(ddl: str) -> Dict[str, Dict]:
-    """解析 CREATE TABLE 的列：抠出括号体 → 按顶层逗号切分 → 每项认「标识符 + 类型」，约束项跳过。
+    """解析 CREATE TABLE / CREATE VIEW 的列：抠出括号体 → 按顶层逗号切分 → 每项认「标识符 + 类型」，约束项跳过。
 
     判例：初版把 DUPLICATE KEY(...) 里的 batch_no 当列、并把 DISTRIBUTED 当类型，
     导致列集污染 → 画像失真。修法=只取括号体，名字在保留字表里的项不要。
     判例（2026-11-28）：按「行」取列定义时，单行 DDL 整段只有一行，5 列只解析出第一列
     （现有测试的 DDL 正是单行，用例因此空过）；且括号体用贪婪量词会把 KEY 子句吞进来。
     修法=非贪婪取括号体 + 按顶层逗号切分，单行与多行 DDL 同样对待。
+    判例（2026-12-01）：CREATE VIEW 不含 CREATE TABLE 括号体，补走 _parse_view_cols。
     """
+    if re.match(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\b", ddl, re.I):
+        return _parse_view_cols(ddl)
     cols = {}
     body = ddl
     m = re.search(r"\bCREATE\s+TABLE[^(]*\((.*?)\)\s*"
@@ -476,6 +512,7 @@ _DECL_ENV = "DIMCTX_DECLARATION"
 _DECL_NAME_INDENT = "  "          # 表名缩进 2 空格
 _DECL_FIELD_INDENT = "    "       # 字段缩进 4 空格 + 双引号（工作台 read_declaration_meta 只认这个形状）
 _DECL_FIELDS = ("process", "grain", "facts")
+_DECL_EXTRAS = "_extras"          # 保留 zone 与工作台矩阵格等扩展行，防止 declaration_set 写回时丢失
 
 
 def _declaration_path() -> str:
@@ -492,32 +529,41 @@ def _decl_value(v: str) -> str:
     return (v or "").replace('"', "'").strip()
 
 
-def _read_declaration(path: str) -> Dict[str, Dict[str, str]]:
-    """读声明文件 → {table: {process, grain, facts}}；只认工作台写出的形状。"""
-    out: Dict[str, Dict[str, str]] = {}
+def _read_declaration(path: str) -> Dict[str, Dict[str, Any]]:
+    """读声明文件 → {table: {process, grain, facts, _extras?}}；保留 zone 与工作台扩展字段。"""
+    out: Dict[str, Dict[str, Any]] = {}
     if not os.path.exists(path):
         return out
     cur = None
     with open(path, encoding="utf-8") as f:
         for line in f:
-            if line.startswith("#") or not line.strip():
+            raw = line.rstrip("\n")
+            if raw.startswith("#") or not raw.strip() or raw.strip() == "tables:":
                 continue
-            m = re.match(r"^" + _DECL_NAME_INDENT + r"(\S+):\s*$", line.rstrip("\n"))
+            m = re.match(r"^" + _DECL_NAME_INDENT + r"(\S+):\s*$", raw)
             if m:
                 cur = m.group(1)
                 out[cur] = {k: "" for k in _DECL_FIELDS}
+                out[cur][_DECL_EXTRAS] = []
                 continue
-            e = re.match(r"^" + _DECL_FIELD_INDENT + r"(process|grain|facts):\s*\"([^\"]*)\"\s*(?:#.*)?$", line.rstrip("\n"))
+            e = re.match(r"^" + _DECL_FIELD_INDENT + r"(process|grain|facts):\s*\"([^\"]*)\"\s*(?:#.*)?$", raw)
             if e and cur:
                 out[cur][e.group(1)] = e.group(2).strip()
+                continue
+            z = re.match(r"^" + _DECL_FIELD_INDENT + r"zone:\s*\"?([^\"]*?)\"?\s*(?:#.*)?$", raw)
+            if z and cur:
+                out[cur]["zone"] = z.group(1).strip()
+                continue
+            if cur and raw.startswith(_DECL_FIELD_INDENT):
+                out[cur][_DECL_EXTRAS].append(raw)
     return out
 
 
-def _is_declared(row: Optional[Dict[str, str]]) -> bool:
+def _is_declared(row: Optional[Dict[str, Any]]) -> bool:
     return bool(row and row.get("process") and row.get("grain") and row.get("facts"))
 
 
-def _declaration_meta() -> Dict[str, Dict[str, str]]:
+def _declaration_meta() -> Dict[str, Dict[str, Any]]:
     return _read_declaration(_declaration_path())
 
 
@@ -529,7 +575,7 @@ def _count_by(items: List[Dict], key: str) -> Dict[str, int]:
     return out
 
 
-def check_governance(meta: Dict[str, Dict[str, str]]) -> List[Dict]:
+def check_governance(meta: Dict[str, Dict[str, Any]]) -> List[Dict]:
     """三条治理断言：业务过程未绑定 / 粒度未声明 / 指标未声明（与工作台同名同义）。"""
     kinds = {"process": "process_unbound", "grain": "grain_undeclared", "facts": "facts_undeclared"}
     out: List[Dict] = []
@@ -541,7 +587,7 @@ def check_governance(meta: Dict[str, Dict[str, str]]) -> List[Dict]:
 
 
 def declaration_get(table: str = "") -> Dict:
-    """读回声明文件（粒度/业务过程/指标）。
+    """读回声明文件（粒度/业务过程/指标/可选分区）。
 
     Args:
         table: 只取该表。空=全部。
@@ -549,30 +595,39 @@ def declaration_get(table: str = "") -> Dict:
         path / tables / gaps（三条治理缺口的逐条清单）
     """
     path = _declaration_path()
-    decl = _read_declaration(path)
-    if table:
-        decl = {k: v for k, v in decl.items() if k == table}
+    raw_decl = _read_declaration(path)
+    decl: Dict[str, Dict[str, str]] = {}
+    for k, v in raw_decl.items():
+        if table and k != table:
+            continue
+        item = {f: str(v.get(f, "")) for f in _DECL_FIELDS}
+        if v.get("zone"):
+            item["zone"] = str(v["zone"])
+        decl[k] = item
     return {"path": path, "exists": os.path.exists(path), "tables": decl,
             "gaps": check_governance(decl), "note": ""}
 
 
-def declaration_set(table: str, process: str = "", grain: str = "", facts: str = "") -> Dict:
-    """写入/更新一张事实表的声明（业务过程、粒度、指标），格式与 bus-matrix-workbench 一致。
+def declaration_set(table: str, process: str = "", grain: str = "", facts: str = "", zone: str = "") -> Dict:
+    """写入/更新一张事实表的声明（业务过程、粒度、指标、可选分区），格式与 bus-matrix-workbench 兼容。
 
     Args:
         table: 事实表名。
         process: 所属业务过程（规划矩阵的行；原典：矩阵行=业务过程，事实表是其展开）。
         grain: 粒度声明，用业务术语写「一行代表…」（原典：键列清单不能代替粒度声明）。
         facts: 指标清单，逗号分隔（比率类只登记可加分量）。
+        zone: 可选架构分区声明（留空则保留原文件中的 zone 字段，不覆盖）。
     Returns:
         written（三项是否都非空）/ path / table / gaps（该表仍缺的项）/ grammar
     """
     path = _declaration_path()
     decl = _read_declaration(path)
-    row = decl.setdefault(table, {k: "" for k in _DECL_FIELDS})
+    row = decl.setdefault(table, {**{k: "" for k in _DECL_FIELDS}, _DECL_EXTRAS: []})
     for key, val in (("process", process), ("grain", grain), ("facts", facts)):
         if val:
             row[key] = _decl_value(val)
+    if zone:
+        row["zone"] = _decl_value(zone)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     lines = ["# 总线矩阵声明（dimctx 写入；格式与 bus-matrix-workbench 兼容）",
              "# 粒度用业务术语写「一行代表…」；比率类只登记可加分量", "", "tables:"]
@@ -580,6 +635,10 @@ def declaration_set(table: str, process: str = "", grain: str = "", facts: str =
         lines.append(f"{_DECL_NAME_INDENT}{name}:")
         for key in _DECL_FIELDS:
             lines.append(f'{_DECL_FIELD_INDENT}{key}: "{decl[name].get(key, "")}"')
+        if decl[name].get("zone"):
+            lines.append(f'{_DECL_FIELD_INDENT}zone: "{decl[name]["zone"]}"')
+        for extra in decl[name].get(_DECL_EXTRAS) or []:
+            lines.append(extra)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
@@ -680,4 +739,5 @@ def zone_check(table: str = "", ddl: str = "", scope: str = "all") -> Dict:
         "tier_counts": tiers,
         "violations": violations[:200],
         "truncated": len(violations) > 200,
+        "convention_note": "dt_* 视图代理 vs 直用 dt_* 物理结果表属可选工程约定，非硬性建模约束。",
     }

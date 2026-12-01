@@ -12,7 +12,10 @@ from typing import Any, Dict, List, Optional
 
 from . import profiler
 
-AUDIT_TIME = re.compile(r"^(create_time|update_time|etl_time|created_at|updated_at|sync_time)$", re.I)
+AUDIT_TIME = re.compile(
+    r"^(create_time|update_time|created_time|updated_time|etl_time|created_at|updated_at|sync_time)$",
+    re.I,
+)
 # origin/source=U06 合并键判例（工厂维度三套表示合并 → origin_system 是合并维度业务键）
 GRAIN_HINT = re.compile(r"(material|product|station|process|factory|workshop|line|group|base|supplier|vendor|param|equipment|origin|source)", re.I)
 
