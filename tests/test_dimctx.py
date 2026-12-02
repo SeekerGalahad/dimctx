@@ -691,3 +691,59 @@ def test_p0_config_rule_levels_and_bridge_fact_detector(tmp_path, monkeypatch):
     assert z_dws["verdict"] == "violation"
 
 
+def test_052_adversarial_fixes():
+    # 1) profiler ct 词边界：product/defect 不再误判 measure
+    assert profiler.classify_column("product", "varchar(64)") != "measure"
+    assert profiler.classify_column("defect", "") != "measure"
+    assert profiler.classify_column("retest_ct", "int") == "measure"
+
+    # 2) 多表 DDL 与前导注释 CREATE VIEW 精确切分
+    multi_ddl = (
+        "-- header comment\n"
+        "CREATE TABLE dim_supplier (supplier_code varchar(32), supplier_name varchar(64));\n"
+        "CREATE TABLE dt_new_fact (batch_no varchar(64), retest_ct int, actual_end_time datetime);\n"
+        "-- view comment\n"
+        "CREATE OR REPLACE VIEW dt_new_view (batch_no, retest_ct) AS SELECT batch_no, retest_ct FROM dt_new_fact;\n"
+    )
+    rf = tools.analyze_table(table="dt_new_fact", ddl=multi_ddl)
+    assert rf["role"] == "fact"
+    rv = tools.analyze_table(table="dt_new_view", ddl=multi_ddl)
+    assert rv["role"] != "unknown" and rv["zone_check"]["is_view"] is True
+
+    # 3) detector batch_log_id 不触发桥接误判 + detect_scd 认 updated_time
+    p_dim = profiler.profile_table(
+        "dim_pub_batch_station_di",
+        {
+            "batch_no": {"type": "varchar(64)", "comment": ""},
+            "batch_log_id": {"type": "bigint", "comment": ""},
+            "stationType1": {"type": "varchar(64)", "comment": ""},
+            "updated_time": {"type": "datetime", "comment": ""},
+        },
+    )
+    assert detector.classify_role(p_dim)["role"] == "dimension"
+    p_scd = profiler.profile_table(
+        "dim_material",
+        {
+            "material_code": {"type": "varchar(64)", "comment": ""},
+            "material_name": {"type": "varchar(128)", "comment": ""},
+            "updated_time": {"type": "datetime", "comment": ""},
+        },
+    )
+    assert detector.detect_scd(p_scd, {"material_code": {}, "material_name": {}, "updated_time": {}}, "dimension")["scd"] == "SCD1"
+
+    # 4) complexity: simple CASE, CTE not subquery, COUNT(*) paren not closing subquery
+    from dimctx.core import complexity as cpx
+    sql = "WITH base AS (SELECT id FROM t) SELECT CASE status WHEN 1 THEN 'a' END FROM (SELECT COUNT(*) FROM (SELECT id FROM base) x) y"
+    st = cpx.analyze_statement(sql)
+    assert st["case_when"] == 1
+    assert st["subq_depth"] == 2
+
+    # 5) check_conformed_facts None == ""
+    cf = tools.check_conformed_facts([
+        {"name": "nc_qty", "table": "a", "definition": "sum", "unit": None, "filter": "", "time_basis": "day"},
+        {"name": "nc_qty", "table": "b", "definition": "sum", "unit": "", "filter": None, "time_basis": "day"},
+    ])
+    assert cf["incompatible"] == 0
+
+
+

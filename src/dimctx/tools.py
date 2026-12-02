@@ -109,8 +109,43 @@ def _split_top(body: str) -> List[str]:
     return out
 
 
+def _strip_leading_comments(sql: str) -> str:
+    s = sql.lstrip()
+    while True:
+        if s.startswith("--"):
+            nl = s.find("\n")
+            s = s[nl + 1:].lstrip() if nl != -1 else ""
+        elif s.startswith("/*"):
+            end = s.find("*/")
+            s = s[end + 2:].lstrip() if end != -1 else ""
+        else:
+            break
+    return s
+
+
+def _extract_table_ddl(ddl: str, table: str = "") -> str:
+    """从可能含多条 CREATE TABLE/VIEW 的脚本中精确切出目标表对应的单条语句。"""
+    cleaned = _strip_leading_comments(ddl)
+    if not table:
+        return cleaned
+    stmt_re = re.compile(
+        r"CREATE\s+(?:(?:OR\s+REPLACE\s+)?VIEW|TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[`\"\w]+\s*\.\s*)?[`\"]?([A-Za-z_][\w]*)[`\"]?",
+        re.I,
+    )
+    matches = list(stmt_re.finditer(cleaned))
+    if len(matches) <= 1:
+        return cleaned
+    target_l = table.lower()
+    for idx, m in enumerate(matches):
+        if m.group(1).lower() == target_l:
+            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(cleaned)
+            return cleaned[m.start():end].strip()
+    return cleaned
+
+
 def _parse_view_cols(ddl: str) -> Dict[str, Dict]:
     """解析 CREATE [OR REPLACE] VIEW 的显式列清单或 SELECT 投影列，避免内联视图返回 unknown。"""
+    ddl = _strip_leading_comments(ddl)
     cols: Dict[str, Dict] = {}
     hdr = re.match(
         r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:[`\"\w]+\.)?[`\"]?([A-Za-z_][\w]*)[`\"]?\s*\((.*?)\)\s+AS\b",
@@ -152,13 +187,14 @@ def _parse_ddl(ddl: str) -> Dict[str, Dict]:
     修法=非贪婪取括号体 + 按顶层逗号切分，单行与多行 DDL 同样对待。
     判例（2026-12-01）：CREATE VIEW 不含 CREATE TABLE 括号体，补走 _parse_view_cols。
     """
-    if re.match(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\b", ddl, re.I):
-        return _parse_view_cols(ddl)
+    ddl_clean = _strip_leading_comments(ddl)
+    if re.match(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\b", ddl_clean, re.I):
+        return _parse_view_cols(ddl_clean)
     cols = {}
-    body = ddl
+    body = ddl_clean
     m = re.search(r"\bCREATE\s+TABLE[^(]*\((.*?)\)\s*"
-                  r"(?:ENGINE|DUPLICATE|UNIQUE|AGGREGATE|PRIMARY\s+KEY|DISTRIBUTED|PROPERTIES|PARTITION\b|COMMENT|CLUSTER|$)",
-                  ddl, re.S | re.I)
+                  r"(?:ENGINE|DUPLICATE|UNIQUE|AGGREGATE|PRIMARY\s+KEY|DISTRIBUTED|PROPERTIES|PARTITION\b|COMMENT|CLUSTER|;|$)",
+                  ddl_clean, re.S | re.I)
     if m:
         body = m.group(1)
     for item in _split_top(body):
@@ -194,10 +230,11 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
                 "is_view": is_view,
                 "view_of": view_of}
     elif ddl:
-        columns = _parse_ddl(ddl)
-        meta = _ddl_meta(ddl)
+        stmt = _extract_table_ddl(ddl, table)
+        columns = _parse_ddl(stmt)
+        meta = _ddl_meta(stmt)
         name = table or "(inline ddl)"
-        if re.match(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\b", ddl, re.I):
+        if re.match(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\b", stmt, re.I):
             meta["is_view"] = True
     if not columns:
         return {"role": "unknown", "grain": [], "scd_hint": "",
@@ -372,7 +409,7 @@ def check_conformed_facts(facts: List[Dict], table: str = "") -> Dict:
     out_groups, actions = [], []
     for name, defs in sorted(grouped.items()):
         keys = ("definition", "unit", "filter", "time_basis")
-        sigs = {tuple((str(d.get(k, "")).strip().lower() for k in keys)) for d in defs}
+        sigs = {tuple((str(d.get(k) or "").strip().lower() for k in keys)) for d in defs}
         identical = len(sigs) <= 1
         out_groups.append({"fact": name, "occurrences": len(defs),
                            "tables": sorted({d.get("table", "") for d in defs}),
@@ -472,13 +509,16 @@ def project_summary(scope: str = "modeling") -> Dict:
     debt, mis, declared_tables, zone_viols = [], [], [], []
     zone_tiers: Dict[str, int] = {}
     view_count = 0
+    phys_count = 0
     for r in rows:
+        if r.get("is_view"):
+            view_count += 1
+            continue
+        phys_count += 1
         by_role[r["role"]] = by_role.get(r["role"], 0) + 1
         by_layer.setdefault(r["layer"], {}).setdefault(r["role"], 0)
         by_layer[r["layer"]][r["role"]] += 1
-        if r.get("is_view"):
-            view_count += 1
-        if r["verdict"] == "type_debt_risk" and not r.get("is_view"):
+        if r["verdict"] == "type_debt_risk":
             debt.append(r["table"])
         if r["naming_misalignment"]:
             mis.append(r["table"])
@@ -492,7 +532,7 @@ def project_summary(scope: str = "modeling") -> Dict:
     ov = matrix.overview(atlas)
     return {
         "scope": scope,
-        "counts": {"tables": len(rows), "views": view_count, "by_role": by_role},
+        "counts": {"tables": phys_count, "views": view_count, "by_role": by_role},
         "by_layer": by_layer,
         "type_debt": {"count": len(debt), "tables": debt},
         "naming_misalignment": {"count": len(mis), "tables": mis},
@@ -527,8 +567,8 @@ def _declaration_path() -> str:
 
 
 def _decl_value(v: str) -> str:
-    """写进 YAML 的值：只转义双引号（工作台的读取器用 [^"]* ，所以不能出现裸双引号）。"""
-    return (v or "").replace('"', "'").strip()
+    """写进 YAML 的值：转义双引号并压平换行，防破坏行级正则读取器。"""
+    return re.sub(r"[\r\n]+", " ", (v or "")).replace('"', "'").strip()
 
 
 def _read_declaration(path: str) -> Dict[str, Dict[str, Any]]:
@@ -539,7 +579,7 @@ def _read_declaration(path: str) -> Dict[str, Dict[str, Any]]:
     cur = None
     with open(path, encoding="utf-8") as f:
         for line in f:
-            raw = line.rstrip("\n")
+            raw = line.rstrip("\r\n")
             if raw.startswith("#") or not raw.strip() or raw.strip() == "tables:":
                 continue
             m = re.match(r"^" + _DECL_NAME_INDENT + r"(\S+):\s*$", raw)

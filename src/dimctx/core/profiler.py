@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 # 度量仍保留类型消歧（varchar 的 *_value 多为编码，降为 code），所以这里不会误吞业务键。
 _PATTERNS = [
     ("time", re.compile(r"^(ptime|.*_time|.*_at|.*date|.*_dt)$", re.I)),
-    ("measure", re.compile(r"^.*(qty|quantity|value|amount|count|cnt|ct|num|数量|金额|值)$", re.I)),
+    ("measure", re.compile(r"^(?:.*_(?:qty|quantity|value|amount|count|cnt|ct|num)|qty|quantity|value|amount|count|cnt|ct|num|.*(?:数量|金额|值))$", re.I)),
     ("batch", re.compile(r"^(.*batch.*|.*lot_no|.*批.*|inspection_lot_no)$", re.I)),
     ("desc", re.compile(r"^.*(name|desc|remark|comment|说明|名称|备注)$", re.I)),
     ("flag", re.compile(r"^(is_.+|has_.+|.*_flag|.*status|.*_type|.*result)$", re.I)),

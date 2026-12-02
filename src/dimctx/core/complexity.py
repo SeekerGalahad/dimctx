@@ -40,7 +40,7 @@ WAREHOUSES = [
 # web 仓经对抗审查坐实零表引用（T08 疑点2），不扫。
 
 DT_RE = re.compile(r"\b((?:mdop_)?dt_[a-z0-9_]+)\b", re.I)
-CASE_RE = re.compile(r"\bcase\s+when\b", re.I)
+CASE_RE = re.compile(r"\bcase\b(?:\s+when\b|\s+[a-z0-9_.\"`]+\s+when\b)", re.I)
 JOIN_RE = re.compile(r"\b(?:left\s+|right\s+|inner\s+|full\s+|cross\s+|left\s+semi\s+|left\s+anti\s+)?join\b", re.I)
 AGG_RE = re.compile(r"\b(sum|avg|count|min|max|count_distinct|any_value)\s*\(", re.I)
 
@@ -78,32 +78,58 @@ def strip_dynamic_noise(sql: str) -> str:
 
 
 def max_select_depth(sql: str) -> int:
-    """嵌套 SELECT 最大深度：括号栈内每遇 SELECT 计一层（FROM (SELECT ...）形态）。"""
-    depth = best = 0
+    """嵌套 SELECT 最大深度：用括号栈严格配对，忽略字符串内括号与 CTE（WITH x AS (SELECT ...)）。"""
+    stack: List[bool] = []  # True 表示该括号是子查询 (SELECT ...)
+    cur_depth = best = 0
+    quote = ""
+    n = len(sql)
     for i, ch in enumerate(sql):
+        if quote:
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            continue
         if ch == "(":
-            # 该括号内直接以 SELECT 开头（容忍空白）才算一层子查询
-            m = re.match(r"\s*select\b", sql[i + 1:i + 12], re.I)
-            if m:
-                depth += 1
-                best = max(best, depth)
+            # 容忍任意空白/换行
+            is_subq = bool(re.match(r"\s*select\b", sql[i + 1:i + 64], re.I))
+            if is_subq:
+                # 排除 CTE: WITH ... name AS (SELECT ...)
+                prefix = sql[max(0, i - 64):i]
+                if re.search(r"\bAS\s*$", prefix, re.I):
+                    is_subq = False
+            stack.append(is_subq)
+            if is_subq:
+                cur_depth += 1
+                if cur_depth > best:
+                    best = cur_depth
         elif ch == ")":
-            if depth > 0:
-                depth -= 1
+            if stack:
+                was_subq = stack.pop()
+                if was_subq and cur_depth > 0:
+                    cur_depth -= 1
     return best
 
 
 def agg_nesting_count(sql: str) -> int:
-    """聚合套聚合：外层聚合的参数区内再出现聚合函数。"""
+    """聚合套聚合：外层聚合的参数区内再出现聚合函数（跳过字符串字面量内括号）。"""
     count = 0
     for m in AGG_RE.finditer(sql):
         open_idx = m.end() - 1
         depth = 0
+        quote = ""
         j = open_idx
         while j < len(sql):
-            if sql[j] == "(":
+            ch = sql[j]
+            if quote:
+                if ch == quote:
+                    quote = ""
+            elif ch in ("'", '"'):
+                quote = ch
+            elif ch == "(":
                 depth += 1
-            elif sql[j] == ")":
+            elif ch == ")":
                 depth -= 1
                 if depth == 0:
                     break

@@ -55,7 +55,8 @@ def classify_role(p: Dict[str, Any]) -> Dict[str, Any]:
     if batches:
         fact_score += 1.5
         signals.append(f"批次列{batches[:2]}")
-        if len(batches) >= 2 and p["desc_ratio"] < 0.12:
+        biz_batches = [c for c in batches if c.lower() not in {"batch_log_id", "id"}]
+        if len(biz_batches) >= 2 and p["desc_ratio"] < 0.12:
             fact_score += 2.5
             signals.append("多批号血缘/桥接事实")
     if p["numeric_ratio"] >= 0.25:
@@ -183,7 +184,7 @@ def detect_scd(p: Dict[str, Any], columns: Dict[str, Dict[str, Any]],
     if cur:
         return {"scd": "未判定", "why": f"只有当前行标志列 {cur[0]}，缺生效/失效日期——Type 2 须三列齐备"}
     lower = {c.lower() for c in cols}
-    if {"update_time", "updated_at"} & lower and p["desc_ratio"] >= 0.08:
+    if {"update_time", "updated_time", "updated_at"} & lower and p["desc_ratio"] >= 0.08:
         return {"scd": "SCD1", "why": "有 update 时间且描述列丰富（属性就地覆盖形态）"}
     return {"scd": "未判定", "why": "变更列特征不足，人工定"}
 

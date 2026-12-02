@@ -71,10 +71,14 @@ def effective_zone(name: str, layer: str = "", db: str = "", is_view: bool = Fal
     db_l = (db or "").lower()
     if is_view and ("DT" in lay or name.startswith("dt_") or name.startswith("v_batch")):
         return "DT 对外视图层"
-    if db_l == "mdop_ods" or name.startswith("dws_iot_"):
-        return "ODS 贴源"
     if _TEMP_OR_BAK_RE.search(name):
         return "临时/中间表"
+    if "DIM" in lay:
+        return "DIM 维表"
+    if "ADS" in lay or name.lower().startswith("ads_"):
+        return "ADS 应用层"
+    if db_l == "mdop_ods" or name.startswith("dws_iot_"):
+        return "ODS 贴源"
     return lay
 
 
@@ -171,18 +175,18 @@ def zone_check_table(
         if "DWS" in eff_layer and not name.lower().startswith("dws_iot_"):
             if _AUX_DWS_RE.search(name):
                 flag("dws_auxiliary", f"表 {name} 处于 DWS 汇总层但语义属采集/触发日志", "violation", "命名错位")
-            elif columns and "detail" in name.lower() or "incoming_inspection_result" in name.lower():
+            elif columns and ("detail" in name.lower() or "incoming_inspection_result" in name.lower()):
                 flag("dws_detail_misaligned", f"表 {name} 名为 DWS 汇总但粒度偏向来料明细", "violation", "命名错位")
 
         # 6. 临时/未分层缺区警告
         if eff_layer in ("临时/中间表", "未分层") and verdict == "conform":
             flag("non_modeling_zone", f"表 {name} 位于 {eff_layer}（对内/待明确分区归属）", "warning", "历史遗留可解释")
 
-    for e in reverse_edges or []:
-        flag("reverse_lineage_edge",
-             f"血缘流向超出白名单：{e['from']}({e['from_zone']}) → {e['to']}({e['to_zone']})",
-             "violation" if e.get("has_sql") else "warning",
-             "真违规" if e.get("has_sql") else "命名错位")
+        for e in reverse_edges or []:
+            flag("reverse_lineage_edge",
+                 f"血缘流向超出白名单：{e['from']}({e['from_zone']}) → {e['to']}({e['to_zone']})",
+                 "violation" if e.get("has_sql") else "warning",
+                 "真违规" if e.get("has_sql") else "命名错位")
 
     return {
         "table": name,
