@@ -241,10 +241,11 @@ wheels = [
 
 [[package]]
 name = "dimctx"
-version = "0.5.2"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "mcp" },
+    { name = "sqlglot" },
 ]
 
 [package.optional-dependencies]
@@ -258,6 +259,7 @@ requires-dist = [
     { name = "mcp", specifier = ">=1.0.0" },
     { name = "pydantic", marker = "extra == 'dev'", specifier = ">=2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7" },
+    { name = "sqlglot", specifier = ">=25.0.0" },
 ]
 provides-extras = ["dev"]
 
@@ -1047,6 +1049,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ba/a5/9672e532fe02cd3b92c78cfd8743abca939d96853006c63835009a1ecb6f/rpds_py-2026.9.1-pp312-pypy312_pp73-musllinux_1_2_x86_64.whl", hash = "sha256:6b9bf3135b4ad5981df9a73d71a35272d650a2985ae9c2746357b24d59de2448", size = 591126, upload-time = "2026-10-04T16:32:29.274Z" },
     { url = "https://files.pythonhosted.org/packages/80/ef/3a9f8e4279c7920af561deed4cb7ebebed2794a8f608cf404d5eef14a105/rpds_py-2026.9.1-pp312-pypy312_pp80-macosx_10_12_x86_64.whl", hash = "sha256:56c6952a9b15047466d0c2347c446a761d4527f89976156341e68f0ce5cc08b0", size = 357108, upload-time = "2026-10-04T16:32:31.641Z" },
     { url = "https://files.pythonhosted.org/packages/b7/55/4b2fa381a583760aea5c92841e4e928a358e1c6511b129219e9c2826a226/rpds_py-2026.9.1-pp312-pypy312_pp80-macosx_11_0_arm64.whl", hash = "sha256:b242c27c8f836305a4a72df9cdd564386ac57b807bd252a063223331c9316b37", size = 346877, upload-time = "2026-10-04T16:32:34.061Z" },
+]
+
+[[package]]
+name = "sqlglot"
+version = "30.40.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/3e/18eab3186c09bb3959a9b0ce630f6b3333de266f25bbec7500b7ce60c2cf/sqlglot-30.40.0.tar.gz", hash = "sha256:89be7ff89628da0e61a9ed14fa44df987ec79fab21111acf5b8890721dddc538", size = 6359477, upload-time = "2026-12-10T03:54:25.388Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/50/d7/085597b003ca97e84a0471606de5238fbf1e29550f17dcac80aec693367f/sqlglot-30.40.0-py3-none-any.whl", hash = "sha256:508b8a662e360206b1c5559fba2576f081603a54248db888b623f4d8f89b5617", size = 878426, upload-time = "2026-12-10T03:54:22.902Z" },
 ]
 
 [[package]]

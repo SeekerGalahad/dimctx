@@ -3,6 +3,10 @@
 
 四档符号（12 号正典）：✓ 列直接存在 / ○ 仅代理列或异值域 / ⊕ 设计有落地未建列 / 空 无。
 三档择优（2026-11-26 修 bug 判例）：精确 base > 后缀匹配 > 最短子串。
+
+0.6.0 泛化：
+- legacy_json（或含 DT 结果层的图谱）严格保持原有行与词表口径（零回归）；
+- dbt / sql_dir 等通用项目无 DT 结果层时，自动识别事实表行并结合 dim_* 表名扩展共享维度词。
 """
 
 import json
@@ -13,10 +17,16 @@ from typing import Dict, List, Optional, Tuple
 DIM_WORDS = ("station", "factory", "base", "process", "material", "supplier",
              "equipment", "line", "workshop", "customer", "product", "batch",
              "work_order")
-TIME_ANCHOR_RE = re.compile(r"^ptime$|_(date|time)$", re.I)
+GENERIC_DIM_WORDS = (
+    "customer", "product", "order", "user", "account", "store", "region",
+    "channel", "payment", "campaign", "item", "category", "supplier",
+    "warehouse", "employee", "org", "tenant", "currency", "date",
+)
+TIME_ANCHOR_RE = re.compile(r"^ptime$|_(date|time|at)$", re.I)
 ENG_COLS = {"created_by", "updated_by", "created_time", "updated_time", "etl_time",
-            "ptime", "batch_log_id", "id"}
-MEASURE_COL_RE = re.compile(r"_(qty|quantity|ct|count|cnt|amount|value|num)$", re.I)
+            "ptime", "batch_log_id", "id", "created_at", "updated_at", "_loaded_at"}
+MEASURE_COL_RE = re.compile(r"_(qty|quantity|ct|count|cnt|amount|value|num|price|cost|total|revenue)$", re.I)
+_VARIANT_EXCLUDE_RE = re.compile(r"shadow|_bak$|_temp$|_new$|_v2$|_xm4$|_uk$|_dup$|_partition$", re.I)
 
 
 def norm_dim_base(col: str) -> str:
@@ -47,18 +57,70 @@ def pick_column(bases: Dict[str, Tuple[str, str]], dc: str) -> Optional[Tuple[st
     return None
 
 
+def _is_legacy_dt_mode(atlas: Dict) -> bool:
+    tables = atlas.get("tables") or {}
+    return any(
+        not (i or {}).get("is_view")
+        and re.match(r"^(mdop_)?dt_", n)
+        and "DT 结果" in ((i or {}).get("layer") or "")
+        for n, i in tables.items()
+    )
+
+
 def dt_rows(atlas: Dict) -> List[str]:
-    """DT 结果层物理表（排除 VIEW 别名与 shadow/bak/temp/partition 变体）。"""
-    return sorted(n for n, i in atlas["tables"].items()
-                  if not (i or {}).get("is_view")
-                  and re.match(r"^(mdop_)?dt_", n) and "DT 结果" in ((i or {}).get("layer") or "")
-                  and not re.search(r"shadow|_bak$|_temp$|_new$|_v2$|_xm4$|_uk$|_dup$|_partition$", n))
+    """矩阵行表：legacy 图谱取 DT 结果层物理表；通用 dbt/SQL 项目取建模层非维度物理表。"""
+    tables = atlas.get("tables") or {}
+    if _is_legacy_dt_mode(atlas):
+        return sorted(
+            n for n, i in tables.items()
+            if not (i or {}).get("is_view")
+            and re.match(r"^(mdop_)?dt_", n)
+            and "DT 结果" in ((i or {}).get("layer") or "")
+            and not _VARIANT_EXCLUDE_RE.search(n)
+        )
+
+    # 通用模式（dbt / sql_dir）：取非视图、有列定义、且属于事实/汇总/建模层的表
+    rows: List[str] = []
+    for n, i in tables.items():
+        info = i or {}
+        if info.get("is_view") or not (info.get("columns") or {}):
+            continue
+        if _VARIANT_EXCLUDE_RE.search(n):
+            continue
+        lay = info.get("layer") or ""
+        low = n.lower()
+        if "ODS" in lay or "DIM" in lay or "临时" in lay or "ETL" in lay:
+            continue
+        if re.match(r"^(dim_|d_|stg_|ods_|src_|raw_|tmp_|temp_)", low):
+            continue
+        rows.append(n)
+    return sorted(rows)
+
+
+def _active_dim_words(atlas: Dict) -> Tuple[str, ...]:
+    """legacy 模式严守 DIM_WORDS；通用模式合并通用维度词 + 图谱 dim_* 实体名。"""
+    if _is_legacy_dt_mode(atlas):
+        return DIM_WORDS
+    words = set(DIM_WORDS) | set(GENERIC_DIM_WORDS)
+    for n, i in (atlas.get("tables") or {}).items():
+        low = n.lower()
+        lay = (i or {}).get("layer") or ""
+        if re.match(r"^(dim_|d_)", low):
+            stem = re.sub(r"^(dim_|d_)", "", low)
+            if 2 <= len(stem) <= 20:
+                words.add(stem)
+                if stem.endswith("s") and len(stem) > 3:
+                    words.add(stem[:-1])
+        elif "DIM" in lay and 2 <= len(low) <= 20:
+            words.add(low)
+    return tuple(sorted(words))
 
 
 def build_grid(atlas: Dict) -> Tuple[List[str], List[str], Dict[str, Dict]]:
     """返回 (行表, 列概念, grid[表][概念] = (type, column) | None)。"""
     tables = atlas["tables"]
     rows = dt_rows(atlas)
+    words = _active_dim_words(atlas)
     dim_cols, has_time = [], {}
     for n in rows:
         cols = tables[n].get("columns") or {}
@@ -69,7 +131,7 @@ def build_grid(atlas: Dict) -> Tuple[List[str], List[str], Dict[str, Dict]]:
             base = norm_dim_base(c)
             if base in ENG_COLS:
                 continue
-            for w in DIM_WORDS:
+            for w in words:
                 if w in base and len(base) <= 24:
                     dim_cols.append(w)
                     break

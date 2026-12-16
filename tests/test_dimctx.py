@@ -455,8 +455,10 @@ def test_project_summary_matches_per_table_census():
     for name in tools.list_tables()["tables"]:
         if not any(k in name["layer"] for k in layers):
             continue
+        if name.get("is_view"):
+            continue
         census[name["role"]] += 1
-        if name["verdict"] == "type_debt_risk" and not name.get("is_view"):
+        if name["verdict"] == "type_debt_risk":
             debt.append(name["table"])
         if name["naming_misalignment"]:
             mis.append(name["table"])

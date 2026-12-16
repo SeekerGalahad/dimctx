@@ -35,20 +35,37 @@ AI 写 SQL/DDL 时会瞎编建模决策：分不清事实和维度、猜不准�
 | `type_debt_risk` | 其余 → 若行是事务粒度事件，同键重写会无声明地抹掉历史（同时写入 `signals`） |
 | `out_of_scope` | 贴源 / 汇总 / 维度 / 系统表（按图谱 `layer` 关键字或表名前缀）→ 不作类型判定 |
 
-## 三步接入
+## 三步接入（0.6.0 支持零配置自动建图）
 
 ```bash
-# 1) 配置（可选，缺省也能跑：只是语料检索为空）
-export DIMCTX_ATLAS=/path/to/atlas.json      # 工程表图谱（可选）
-export DIMCTX_CANON_DIR=/path/to/markdown    # 你自备的建模语料（可选；多个目录用 os.pathsep 分隔：macOS/Linux ':'，Windows ';'）
-export DIMCTX_ANALYSIS_DIR=/path/to/notes    # 你自己的分析笔记（可选；同样可多目录，结果以 source 字段区分）
+# 1) 元数据来源（三选一，也可全部不配让 dimctx 自动探测当前工作目录）
+export DIMCTX_DBT_TARGET=/path/to/dbt_project     # dbt 项目目录或 target/manifest.json（自动顺带读 catalog.json）
+export DIMCTX_SQL_DIR=/path/to/sql_dir            # 任意 .sql 目录（两阶段 AST 扫描 + .dimctx/cache 指纹缓存）
+export DIMCTX_ATLAS=/path/to/atlas.json           # 工程表图谱 JSON（或目录）
+
+#    可选语料（缺省也能跑：只是语料检索为空）
+export DIMCTX_CANON_DIR=/path/to/markdown         # 你自备的建模语料（多目录用 os.pathsep 分隔）
+export DIMCTX_ANALYSIS_DIR=/path/to/notes         # 你自己的分析笔记
 
 # 2) 在 IDE 的 MCP 配置里加一条
 #    VS Code (mcp.json) / Cursor (.cursor/mcp.json) / Continue (config.yaml)
 {"command": "uvx", "args": ["dimctx"]}
 
 # 3) 让 AI 用它
-#    「用 dimctx 看看 dt_batch 是什么表、粒度是什么」
+#    「用 dimctx 看看 orders 是什么表、粒度是什么，再导出总线矩阵概览」
+```
+
+### 可选项目配置（`.dimctx/config.yaml`）
+
+```yaml
+dialect: postgres          # doris | mysql | postgres | snowflake | bigquery | duckdb | spark
+source: target/manifest.json
+exclude:
+  - "migrations/**"
+layer_mapping:
+  "models/marts/*": "DWD 明细"
+rules:
+  naming_misalignment: warning
 ```
 
 ## 数据边界（重要）

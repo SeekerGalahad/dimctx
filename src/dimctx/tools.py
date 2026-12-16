@@ -5,46 +5,26 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 
-from .core import canon as canon_mod
-from .core import complexity, config as config_mod, detector, matrix, profiler, zone as zone_mod
+from .core import atlas as atlas_mod, canon as canon_mod
+from .core import complexity, config as config_mod, detector, matrix, profiler, sql_parser, zone as zone_mod
 
 _INDEX = None
-_REV_CACHE: Dict[str, Any] = {"path": None, "mtime": None, "rev": {}}
+_REV_CACHE: Dict[str, Any] = {"fp": None, "rev": {}}
 
 
 def _atlas_path() -> Optional[str]:
-    p = os.environ.get("DIMCTX_ATLAS", "")
-    if p and os.path.exists(p):
-        return p
-    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    for cand in (os.path.join(here, "data", "atlas.json"),
-                 os.path.join(os.path.dirname(here), "data", "atlas.json")):
-        if os.path.exists(cand):
-            return cand
-    return None
-
-
-_ATLAS_CACHE: Dict[str, Any] = {"path": None, "mtime": None, "atlas": None}
+    _, anchor = atlas_mod.resolve_adapter()
+    return anchor
 
 
 def _atlas() -> Optional[Dict]:
-    """加载并缓存工程表图谱；文件 mtime 变了才重读。
-
-    图谱是几 MB 的 JSON，416 张表的聚合（project_summary / list_tables）若每张表都重读，
-    单次调用就是秒级到分钟级。缓存键取 (路径, mtime)，用户改了图谱文件仍会重新加载。
-    """
-    p = _atlas_path()
-    if not p:
+    """加载并缓存工程表图谱（支持 legacy JSON / dbt manifest+catalog / SQL 目录自动发现）。"""
+    atlas, _ = atlas_mod.load_atlas_with_cache()
+    if atlas is None:
         return None
-    try:
-        mtime = os.path.getmtime(p)
-    except OSError:
-        return None
-    if _ATLAS_CACHE.get("path") == p and _ATLAS_CACHE.get("mtime") == mtime:
-        return _ATLAS_CACHE.get("atlas")
-    atlas = matrix.load_atlas(p)
-    _ATLAS_CACHE.update({"path": p, "mtime": mtime, "atlas": atlas})
-    _REV_CACHE.update({"path": p, "mtime": mtime, "rev": zone_mod.detect_reverse_edges(atlas)})
+    fp = atlas_mod._MEM_CACHE.get("fp")
+    if _REV_CACHE.get("fp") != fp:
+        _REV_CACHE.update({"fp": fp, "rev": zone_mod.detect_reverse_edges(atlas)})
     return atlas
 
 
@@ -72,140 +52,16 @@ def get_index():
 
 # ---------- Tool 1：analyze_table ----------
 
-_DDL_COL = re.compile(r"^\s*`?([A-Za-z_][\w]*)`?\s+([A-Za-z]+(?:\([\d,\s]+\))?)", re.M)
-
-
-_DDL_SKIP = {"CREATE", "TABLE", "PRIMARY", "KEY", "UNIQUE", "INDEX", "DUPLICATE",
-             "AGGREGATE", "DISTRIBUTED", "PROPERTIES", "PARTITION", "BUCKETS",
-             "ENGINE", "COMMENT", "DEFAULT", "NULL", "NOT", "ASYNC", "WRITE",
-             "ENABLE", "DYNAMIC", "REPLICATION", "STORAGE", "MEDIUM", "HASH", "RANGE",
-             "CONSTRAINT", "FOREIGN", "CHECK", "EXCLUDE", "LIKE"}
-
-
-def _split_top(body: str) -> List[str]:
-    """按不在括号/引号内的逗号切分列定义（decimal(18,6)、COMMENT 'a,b' 不会被切开）。"""
-    out, buf, depth, quote = [], [], 0, ""
-    for ch in body:
-        if quote:
-            buf.append(ch)
-            if ch == quote:
-                quote = ""
-        elif ch in "'\"":
-            quote = ch
-            buf.append(ch)
-        elif ch == "(":
-            depth += 1
-            buf.append(ch)
-        elif ch == ")":
-            depth = max(depth - 1, 0)
-            buf.append(ch)
-        elif ch == "," and depth == 0:
-            out.append("".join(buf))
-            buf = []
-        else:
-            buf.append(ch)
-    if "".join(buf).strip():
-        out.append("".join(buf))
-    return out
-
-
-def _strip_leading_comments(sql: str) -> str:
-    s = sql.lstrip()
-    while True:
-        if s.startswith("--"):
-            nl = s.find("\n")
-            s = s[nl + 1:].lstrip() if nl != -1 else ""
-        elif s.startswith("/*"):
-            end = s.find("*/")
-            s = s[end + 2:].lstrip() if end != -1 else ""
-        else:
-            break
-    return s
-
-
 def _extract_table_ddl(ddl: str, table: str = "") -> str:
     """从可能含多条 CREATE TABLE/VIEW 的脚本中精确切出目标表对应的单条语句。"""
-    cleaned = _strip_leading_comments(ddl)
-    if not table:
-        return cleaned
-    stmt_re = re.compile(
-        r"CREATE\s+(?:(?:OR\s+REPLACE\s+)?VIEW|TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[`\"\w]+\s*\.\s*)?[`\"]?([A-Za-z_][\w]*)[`\"]?",
-        re.I,
-    )
-    matches = list(stmt_re.finditer(cleaned))
-    if len(matches) <= 1:
-        return cleaned
-    target_l = table.lower()
-    for idx, m in enumerate(matches):
-        if m.group(1).lower() == target_l:
-            end = matches[idx + 1].start() if idx + 1 < len(matches) else len(cleaned)
-            return cleaned[m.start():end].strip()
-    return cleaned
-
-
-def _parse_view_cols(ddl: str) -> Dict[str, Dict]:
-    """解析 CREATE [OR REPLACE] VIEW 的显式列清单或 SELECT 投影列，避免内联视图返回 unknown。"""
-    ddl = _strip_leading_comments(ddl)
-    cols: Dict[str, Dict] = {}
-    hdr = re.match(
-        r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:[`\"\w]+\.)?[`\"]?([A-Za-z_][\w]*)[`\"]?\s*\((.*?)\)\s+AS\b",
-        ddl,
-        re.S | re.I,
-    )
-    if hdr:
-        for item in _split_top(hdr.group(2)):
-            cname = item.strip().strip("`\"").split()[0] if item.strip() else ""
-            if cname and cname.upper() not in _DDL_SKIP:
-                cols[cname] = {"type": "unknown", "comment": ""}
-        if cols:
-            return cols
-
-    sel = re.search(r"\bAS\s+SELECT\s+(.*?)\bFROM\b", ddl, re.S | re.I)
-    if sel:
-        for expr in _split_top(sel.group(1)):
-            e = expr.strip()
-            if not e or e == "*" or e.endswith(".*"):
-                continue
-            as_m = re.search(r"\bAS\s+[`\"]?([A-Za-z_][\w]*)[`\"]?\s*$", e, re.I)
-            if as_m:
-                cname = as_m.group(1)
-            else:
-                tail = re.split(r"\s+", e)[-1].strip("`\"")
-                cname = tail.split(".")[-1]
-            if re.match(r"^[A-Za-z_][\w]*$", cname) and cname.upper() not in _DDL_SKIP:
-                cols[cname] = {"type": "unknown", "comment": ""}
-    return cols
+    dialect = config_mod.load_project_config(_atlas_path()).get("dialect", "")
+    return sql_parser.extract_table_ddl(ddl, table=table, dialect=dialect)
 
 
 def _parse_ddl(ddl: str) -> Dict[str, Dict]:
-    """解析 CREATE TABLE / CREATE VIEW 的列：抠出括号体 → 按顶层逗号切分 → 每项认「标识符 + 类型」，约束项跳过。
-
-    判例：初版把 DUPLICATE KEY(...) 里的 batch_no 当列、并把 DISTRIBUTED 当类型，
-    导致列集污染 → 画像失真。修法=只取括号体，名字在保留字表里的项不要。
-    判例（2026-11-28）：按「行」取列定义时，单行 DDL 整段只有一行，5 列只解析出第一列
-    （现有测试的 DDL 正是单行，用例因此空过）；且括号体用贪婪量词会把 KEY 子句吞进来。
-    修法=非贪婪取括号体 + 按顶层逗号切分，单行与多行 DDL 同样对待。
-    判例（2026-12-01）：CREATE VIEW 不含 CREATE TABLE 括号体，补走 _parse_view_cols。
-    """
-    ddl_clean = _strip_leading_comments(ddl)
-    if re.match(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\b", ddl_clean, re.I):
-        return _parse_view_cols(ddl_clean)
-    cols = {}
-    body = ddl_clean
-    m = re.search(r"\bCREATE\s+TABLE[^(]*\((.*?)\)\s*"
-                  r"(?:ENGINE|DUPLICATE|UNIQUE|AGGREGATE|PRIMARY\s+KEY|DISTRIBUTED|PROPERTIES|PARTITION\b|COMMENT|CLUSTER|;|$)",
-                  ddl_clean, re.S | re.I)
-    if m:
-        body = m.group(1)
-    for item in _split_top(body):
-        mm = re.match(r"^\s*`?([A-Za-z_][\w]*)`?\s+([A-Za-z]+(?:\s+varying)?(?:\s*\([\d,\s]+\))?)", item)
-        if not mm:
-            continue
-        name, typ = mm.group(1), mm.group(2)
-        if name.upper() in _DDL_SKIP or name.upper().startswith(("PRIMARY", "UNIQUE", "INDEX", "KEY")):
-            continue
-        cols[name] = {"type": typ, "comment": ""}
-    return cols
+    """解析 CREATE TABLE / CREATE VIEW 的列（基于 sqlglot AST，带正则兜底）。"""
+    dialect = config_mod.load_project_config(_atlas_path()).get("dialect", "")
+    return sql_parser.parse_ddl(ddl, dialect=dialect)
 
 
 def analyze_table(table: str = "", ddl: str = "") -> Dict:
@@ -228,7 +84,8 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
                 "layer": entry.get("layer") or "",
                 "db": entry.get("db") or "",
                 "is_view": is_view,
-                "view_of": view_of}
+                "view_of": view_of,
+                "schema_source": entry.get("schema_source") or ""}
     elif ddl:
         stmt = _extract_table_ddl(ddl, table)
         columns = _parse_ddl(stmt)
@@ -298,6 +155,8 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
         rule_levels=rule_levels,
     )
     out["zone_check"] = zc
+    if meta.get("schema_source"):
+        out["schema_source"] = meta["schema_source"]
     if meta.get("is_view"):
         out["is_view"] = True
         out["view_of"] = meta.get("view_of") or ""
@@ -309,29 +168,10 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
     return out
 
 
-_DDL_MODEL = re.compile(r"\b(UNIQUE|DUPLICATE|AGGREGATE)\s+KEY\s*\(([^)]*)\)", re.I)
-_DDL_PK = re.compile(r"\bPRIMARY\s+KEY\s*\(([^)]*)\)", re.I)
-_DDL_PARTITION = re.compile(r"\bPARTITION\s+BY\s+\w+\s*\(\s*`?(\w+)`?\s*\)", re.I)
-
-
 def _ddl_meta(ddl: str) -> Dict:
-    """从 CREATE TABLE 取键模型 / 键列 / 分区列（Doris 口径）。
-
-    Doris 的 KEY(..) 紧跟括号、中间没有索引名；PRIMARY KEY 只在 ENGINE=OLAP 时才算 Doris 主键模型
-    （普通 MySQL 的 PRIMARY KEY 约束不是这里说的「同键重写」语义）。取不到 → {}（检查不输出）。
-    """
-    m = _DDL_MODEL.search(ddl)
-    if m:
-        model, keys = m.group(1).upper(), m.group(2)
-    else:
-        pk = _DDL_PK.search(ddl)
-        if not (pk and re.search(r"ENGINE\s*=\s*OLAP", ddl, re.I)):
-            return {}
-        model, keys = "PRIMARY", pk.group(1)
-    part = _DDL_PARTITION.search(ddl)
-    return {"model": model,
-            "keys": [k.strip().strip("`") for k in keys.split(",") if k.strip()],
-            "partition": f"({part.group(1)})" if part else ""}
+    """从 CREATE TABLE/VIEW 提取键模型 / 键列 / 分区列（委托给 sql_parser）。"""
+    dialect = config_mod.load_project_config(_atlas_path()).get("dialect", "")
+    return sql_parser.parse_ddl_meta(ddl, dialect=dialect)
 
 
 # ---------- Tool 2：search_canon ----------
@@ -532,6 +372,7 @@ def project_summary(scope: str = "modeling") -> Dict:
     ov = matrix.overview(atlas)
     return {
         "scope": scope,
+        "adapter": atlas.get("_meta") or {"adapter_type": "legacy_json"},
         "counts": {"tables": phys_count, "views": view_count, "by_role": by_role},
         "by_layer": by_layer,
         "type_debt": {"count": len(debt), "tables": debt},
@@ -718,9 +559,14 @@ def corpus_status() -> Dict:
         missing.append("DIMCTX_CANON_DIR 指向的目录都不存在")
     if analysis_spec and not canon_mod.split_dirs(analysis_spec):
         missing.append("DIMCTX_ANALYSIS_DIR 指向的目录不存在")
-    atlas = _atlas_path()
+    atlas_obj = _atlas()
+    atlas_p = _atlas_path()
+    adapter_meta = (atlas_obj or {}).get("_meta") or {
+        "adapter_type": "none", "source_path": "", "dialect": "",
+        "catalog_loaded": False, "incomplete_tables_count": 0,
+    }
     return {"index": {"docs": getattr(idx, "N", 0)}, "sources": sources, "dirs": dirs,
-            "atlas": {"path": atlas or "", "configured": bool(atlas)},
+            "atlas": {"path": atlas_p or "", "configured": bool(atlas_p), **adapter_meta},
             "missing": missing,
             "note": "原典与分析文档的区分来自加载来源；索引在首次检索时构建，同一进程内复用。"}
 

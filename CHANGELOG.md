@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.6.0] — 2026-12-16
+
+解除对私有 `00_工程表图谱.json` 的强绑定，引入 **SQLGlot 多方言 AST 解析器 + 多源元数据适配器层（`legacy_json` / `dbt` / `sql_dir`）+ 磁盘指纹缓存**，实现 dbt 与纯 SQL 目录的零配置开箱即用。
+
+### 新增
+- `core/sql_parser.py`：基于 `sqlglot>=25.0.0` 的多方言 DDL / VIEW / CTAS 解析器，支持 `MappingSchema` 展开 `SELECT *` 与列级血缘提取（`extract_column_lineage`），并内置平衡括号扫描器与 Doris `exp.Command` 兜底；同时静默 `sqlglot` logger 防止污染 MCP stdio 通道。
+- `core/adapters/` 多源适配器层：
+  - `base.py`：统一 `AtlasAdapter` 协议、`AtlasMeta`、`infer_layer`（兼容中文 `DT/DWD/DWS/DIM/ODS` 与英文 `fct_/dim_/stg_/marts/`）与标准 Atlas IR。
+  - `legacy_json.py`：既有 `00_工程表图谱.json` 零回归适配器（可选 `orjson` 加速）。
+  - `dbt_adapter.py`：原生支持 `target/manifest.json` + 可选 `target/catalog.json` 三级 Schema 补齐（`catalog.json` → `manifest.json` → `sqlglot` 拓扑推导 `compiled_code`），自动提取 `unique` / `unique_combination_of_columns` 测试键，未编译 Jinja 诚实标记 `needs_compile`，并生成兼容 `zone.detect_reverse_edges` 的血缘边。
+  - `sql_dir_adapter.py`：两阶段纯 SQL 目录扫描（Pass 1 物理表 DDL + 多文件变体记录；Pass 2 拓扑顺序 `CREATE VIEW` / CTAS 及基表列继承）。
+- `core/atlas.py`：统一自动发现（`DIMCTX_ATLAS` → `DIMCTX_DBT_TARGET` → `DIMCTX_SQL_DIR` → `.dimctx/config.yaml:source` → 当前工作目录自动探测 `target/manifest.json` / `.sql`）+ 内存与 `.dimctx/cache/atlas.<hash>.json` 磁盘指纹缓存。
+- `core/config.py`：新增 `load_project_config()`，支持 `.dimctx/config.yaml` 配置 `dialect`、`source`、`include`、`exclude`、`layer_mapping`、`extra_dim_words`（完全向后兼容 `rules` 配置）。
+
+### 变更
+- `core/matrix.py`：`legacy_json` 维持原有 `DT 结果` 口径 100% 不变；非 legacy 适配器（`dbt` / `sql_dir`）泛化总线矩阵行（`DT/DWD/DWS/MART` 建模层事实表）与维度词表（通用维度词 + 图谱 `dim_*` 表名提取）。
+- `tools.py`：`analyze_table` 透出 `schema_source`；`project_summary` 与 `corpus_status` 透出 `adapter` 元信息（`adapter_type`、`dialect`、`catalog_loaded`、`incomplete_tables_count`）。
+
+### 测试与验证
+- 新增 `tests/test_adapters.py` 6 项适配器与多方言单测；修复 `tests/test_dimctx.py` 既有视图计数断言。
+- 无图谱 48 passed / 20 skipped；真实 422 表图谱 68 passed（0 回归）。
+- 真实 `Database/` 目录实测覆盖率 52/53（98.1%），磁盘缓存冷重载 3ms。
+
 ## [0.5.0] — 2026-12-01
 
 按 25 号全量分区重判 + 26 号 mdop 认知校准新增分区合规维度、视图/物理表解耦与字段识别修复：

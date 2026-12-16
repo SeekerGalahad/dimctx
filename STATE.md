@@ -1,6 +1,6 @@
 # STATE — dimctx
 
-- 状态：✅ **0.1.0–0.5.2 已就绪**（GitHub + PyPI，AGPL-3.0-or-later）；**十一个工具**；mcp 1.x / 2.x 双代兼容
+- 状态：✅ **0.1.0–0.6.0 已就绪**（AGPL-3.0-or-later，0.6.0 本地已验证待发布）；**十一个工具**；mcp 1.x / 2.x 双代兼容；支持 `legacy_json` / `dbt` / `sql_dir` 三源自动发现
 - 包名：**dimctx**（dimensional modeling context provider）
 - 数据边界：语料零分发（`DIMCTX_CANON_DIR` / `DIMCTX_ANALYSIS_DIR` 用户自备，可多目录）、无网络出口、无遥测、不做托管
 
@@ -17,6 +17,7 @@
 | 0.5.0 | 2026-12-01 | `core/zone.py` + `zone_check` 第 11 工具；`profiler.py` 补 `_ct`/`stationTypeN`；`matrix.py` 去视图/去度量/折叠工位槽；`analyze_table` 支持 `is_view` 物理委托与 `zone_check` 信号 |
 | 0.5.1 | 2026-12-01 | 修复 `zone.py` 过滤历史 `DT 对外视图层→DT 结果表` 切表边、`detector.py` `AUDIT_TIME` 补 `created_time/updated_time`、`tools.py` 支持内联 `CREATE VIEW` 列解析及 `declaration_set` 保留 `zone` 与工作台扩展行；新增 `core/config.py` 可配置规则级别（`.dimctx/config.yaml` / `DIMCTX_CONFIG`）并修复多批号血缘/桥接事实表误判为 `dimension` 的盲区；明确 `dt_*` 视图代理 vs 直用 `dt_*` 结果表属可选约定非硬性约束 |
 | 0.5.2 | 2026-12-02 | 对抗审计全量修复：`profiler.py` `ct` 词边界防 `product`/`defect`/`fact`/`select` 误判度量；`detector.py` 排除 `batch_log_id`/`id` 误触发双批次桥接并补 `updated_time` 至 `detect_scd`；`zone.py` `effective_zone` 优先级重排（`is_view`→临时→DIM→ADS）、跳过视图逆边检查、修 `and/or` 优先级；`complexity.py` 括号栈深度与 CTE/简单 `CASE col WHEN`/字符串字面量处理；`tools.py` 多表 `.sql` 按表名精确切片、注释前缀与分号结尾解析、`project_summary` 排除视图物理计数、`check_conformed_facts` `None==""` 一致性比较与 `\r\n` 清理 |
+| 0.6.0 | 2026-12-16 | 引入 `sqlglot` 多方言 AST 解析器（`core/sql_parser.py`）与三源适配器层（`legacy_json` / `dbt` / `sql_dir`）+ 磁盘指纹缓存（`.dimctx/cache`）；`.dimctx/config.yaml` 扩展方言/目录/分层映射；总线矩阵泛化支持非 legacy 工程；`project_summary` 与 `corpus_status` 透出 `adapter` 元信息 |
 
 ## 判据实绩（先登记后执行）
 
@@ -34,6 +35,9 @@
 | J-M11 0.3.2 词表次序修复 | 度量后缀优先于批次子串；真实图谱零角色翻转 | 416 张表实测：只改 4 列分类（`batch_qty`×3、`batch_count`×1），**事实/维度判定零翻转**；`dt_batch` 置信度 0.12→0.70、「无度量列」消失；累积快照判定不变 | ✅ |
 | J-M12 0.4.0 聚合面 | 汇总与逐表清点一致；声明跨仓可读 | 真实图谱：建模层 73 表（事实 47/维度 26）、类型债 18、命名矛盾 3、矩阵 21×13 命中 162，与逐表清点**完全一致**；声明文件被工作台读取器原样读出，治理断言一致；`project_summary` 0.72s | ✅ |
 | J-M9 类型债检查对拍 | 以人工逐表重判为真值 | 4 张确定累积快照**零误报**；12 张类型债 **11 命中**（1 张因角色分类器判成维未运行） | ✅ |
+| J-M13 0.6.0 多源适配器与零回归 | 真实图谱零回归 + dbt/SQL 单测全绿 | 无图谱 **48 passed, 20 skipped**；真实 422 表图谱 **68 passed (0 失败)** | ✅ |
+| J-M14 0.6.0 SQL 目录实测 | 真实 `Database/` 覆盖率 ≥95% | **52/53（98.1%）**，唯一未完整表为跨 `.md` 基表视图并诚实标 `incomplete` | ✅ |
+| J-M15 0.6.0 磁盘指纹缓存 | 冷重载 <500ms | `.dimctx/cache` 冷重载实测 **3ms（0.003s）** | ✅ |
 
 ## 判例（实测）
 
