@@ -5,7 +5,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 
-from .core import atlas as atlas_mod, canon as canon_mod
+from .core import atlas as atlas_mod, canon as canon_mod, drift as drift_mod, measure_sql as measure_sql_mod
 from .core import complexity, config as config_mod, detector, matrix, profiler, sql_parser, zone as zone_mod
 
 _INDEX = None
@@ -727,3 +727,36 @@ def compare_overlays(table: str = "", envs: Optional[List[str]] = None) -> Dict:
         "invariants": invs,
         "note": "" if results else "当前图谱不含多环境 Overlay 元数据（需通过 DIMCTX_MANIFEST 或 overlays.yaml 加载）。",
     }
+
+
+# ---------- Tool 13：check_drift（0.8.0；零额外 YAML 三向漂移对拍） ----------
+
+def check_drift(env: str = "ALL", fail_on: str = "violation", snapshot_path: str = "") -> Dict:
+    """零额外 YAML 三向漂移对拍（清册/契约 vs 本地 DDL/ETL AST vs 可选线上快照）。"""
+    atlas = _atlas()
+    snap = drift_mod.load_online_snapshot(snapshot_path) if snapshot_path else None
+    report = drift_mod.check_drift(atlas, env=env, online_snapshot=snap)
+    report["fail_on"] = fail_on
+    report["failed"] = drift_mod.should_fail(report, fail_on=fail_on)
+    return report
+
+
+# ---------- Tool 14：generate_abc_profile_sql（0.8.0；多方言 A/B/C 值域画像 SQL） ----------
+
+def generate_abc_profile_sql(
+    tables: Optional[List[str]] = None,
+    dims: Optional[List[str]] = None,
+    dialect: str = "doris",
+    join_key: str = "",
+    sample_limit: int = 100,
+) -> Dict:
+    """基于 Atlas IR 生成经 sqlglot 校验的多方言 A/B/C 值域画像只读 SQL。"""
+    atlas = _atlas()
+    return measure_sql_mod.generate_abc_profile_sql(
+        atlas,
+        tables=tables,
+        dims=dims,
+        dialect=dialect,
+        join_key=join_key,
+        sample_limit=sample_limit,
+    )

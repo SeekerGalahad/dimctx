@@ -185,6 +185,48 @@ def build_server():
         """
         return json.dumps(tools.compare_overlays(table=table, envs=envs), ensure_ascii=False)
 
+    @mcp.tool()
+    def check_drift(env: str = "ALL", fail_on: str = "violation", snapshot_path: str = "") -> str:
+        """零额外 YAML 三向漂移对拍（清册/契约 vs 本地 DDL/ETL AST vs 可选线上快照）。
+
+        Args:
+            env: 环境过滤（默认 ALL，或指定如 XM/CQ/HZ/ATS）。
+            fail_on: CI 门禁阈值（violation / warning / none）。
+            snapshot_path: 可选线上元数据 JSON 快照路径。
+        """
+        return json.dumps(
+            tools.check_drift(env=env, fail_on=fail_on, snapshot_path=snapshot_path),
+            ensure_ascii=False,
+        )
+
+    @mcp.tool()
+    def generate_abc_profile_sql(
+        tables: list = None,
+        dims: list = None,
+        dialect: str = "doris",
+        join_key: str = "",
+        sample_limit: int = 100,
+    ) -> str:
+        """基于 Atlas IR 生成经 sqlglot 校验的多方言 A/B/C 值域画像只读 SQL。
+
+        Args:
+            tables: 可选，限定表名列表；为空时自动扫描总线矩阵物理表。
+            dims: 可选，限定维度概念列表（如 ["station", "material"]）。
+            dialect: 目标 SQL 方言（doris / duckdb / snowflake / bigquery / postgres / clickhouse）。
+            join_key: 可选，C 法内容一致性抽样的公共业务连接键（留空时自动推断，无公共键则优雅跳过）。
+            sample_limit: C 法抽样行数上限（默认 100）。
+        """
+        return json.dumps(
+            tools.generate_abc_profile_sql(
+                tables=tables,
+                dims=dims,
+                dialect=dialect,
+                join_key=join_key,
+                sample_limit=sample_limit,
+            ),
+            ensure_ascii=False,
+        )
+
     return mcp
 
 

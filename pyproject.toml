@@ -25,7 +25,7 @@ dependencies = [
 dev = ["pytest>=7", "pydantic>=2"]
 
 [project.scripts]
-dimctx = "dimctx.server:main"
+dimctx = "dimctx.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/SeekerGalahad/dimctx"
