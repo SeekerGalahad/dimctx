@@ -26,7 +26,7 @@ def business_time_cols(p: Dict[str, Any]) -> List[str]:
 
 
 _TRACE_EVENT_TABLE_RE = re.compile(r"(?:trace|marking|consum|lineage|audit_log|event_log)", re.I)
-_OBT_NAME_RE = re.compile(r"^(?:obt_|mart_.*_wide|mdop_dt_(?:batch|param|iot_param|ipqc_param|iqc_param|nc)$)", re.I)
+_OBT_NAME_RE = re.compile(r"^(?:obt_|mart_.*_wide)", re.I)
 _STAGING_NAME_RE = re.compile(r"^(?:stg_|ods_|src_|raw_)", re.I)
 _TEMP_NAME_RE = re.compile(r"(?:^tmp_|^dt_temp_|_temp\b|_temp_)", re.I)
 
@@ -95,10 +95,10 @@ def classify_role(
     # 细粒度角色 role_detail（面向 2026 Hybrid OBT / View-Contract / Staging 场景）
     if _TEMP_NAME_RE.search(tname) or "临时" in (layer or ""):
         role_detail = "runtime_temp"
-    elif is_view and ("视图" in (layer or "") or tname.startswith("dt_")):
-        role_detail = "view_contract"
     elif _STAGING_NAME_RE.match(tname) or (layer or "") == "ODS 贴源":
         role_detail = "staging"
+    elif is_view:
+        role_detail = "view_contract"
     elif is_trace_event:
         role_detail = "audit_trace_fact"
     elif (

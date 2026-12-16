@@ -1,0 +1,64 @@
+{
+  "metadata": {
+    "adapter_type": "snowflake",
+    "generated_at": "2026-12-16T00:00:00Z"
+  },
+  "nodes": {
+    "model.mesh.dim_account_v1": {
+      "resource_type": "model",
+      "name": "dim_account_v1",
+      "schema": "core",
+      "database": "enterprise",
+      "access": "public",
+      "group": "identity",
+      "version": 1,
+      "latest_version": 2,
+      "deprecation_date": "2026-06-01",
+      "original_file_path": "models/core/dim_account_v1.sql",
+      "config": { "materialized": "table", "contract": { "enforced": true } },
+      "columns": {
+        "account_id": { "name": "account_id", "data_type": "bigint" },
+        "account_name": { "name": "account_name", "data_type": "varchar(128)" },
+        "account_type": { "name": "account_type", "data_type": "varchar(32)" },
+        "country_code": { "name": "country_code", "data_type": "varchar(8)" }
+      },
+      "depends_on": { "nodes": [] }
+    },
+    "model.mesh.fct_billing": {
+      "resource_type": "model",
+      "name": "fct_billing",
+      "schema": "finance",
+      "database": "enterprise",
+      "access": "public",
+      "group": "finance",
+      "original_file_path": "models/finance/fct_billing.sql",
+      "config": { "materialized": "table", "contract": { "enforced": true } },
+      "columns": {
+        "invoice_id": { "name": "invoice_id", "data_type": "bigint" },
+        "account_id": { "name": "account_id", "data_type": "bigint" },
+        "billing_date": { "name": "billing_date", "data_type": "date" },
+        "billed_amount": { "name": "billed_amount", "data_type": "decimal(18,2)" },
+        "tax_amount": { "name": "tax_amount", "data_type": "decimal(18,2)" }
+      },
+      "depends_on": { "nodes": ["model.mesh.dim_account_v1"] }
+    },
+    "model.mesh.v_billing_public": {
+      "resource_type": "model",
+      "name": "v_billing_public",
+      "schema": "serving",
+      "database": "enterprise",
+      "access": "public",
+      "group": "finance",
+      "original_file_path": "models/serving/v_billing_public.sql",
+      "config": { "materialized": "view", "contract": { "enforced": true } },
+      "columns": {
+        "invoice_id": { "name": "invoice_id", "data_type": "bigint" },
+        "account_id": { "name": "account_id", "data_type": "bigint" },
+        "billing_date": { "name": "billing_date", "data_type": "date" },
+        "billed_amount": { "name": "billed_amount", "data_type": "decimal(18,2)" }
+      },
+      "depends_on": { "nodes": ["model.mesh.fct_billing"] }
+    }
+  },
+  "sources": {}
+}

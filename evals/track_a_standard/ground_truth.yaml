@@ -1,0 +1,65 @@
+description: "Track A: Standard Data Warehouse (dbt Star Schema + 2026 Hybrid OBT + dbt Mesh)"
+gates:
+  min_role_detail_accuracy: 0.85
+  min_grain_iou_pass_rate: 0.80
+  max_obt_false_positive_rate: 0.0
+  min_invariant_recall: 1.0
+  max_forbidden_fp_rate: 0.0
+
+fixtures:
+  - name: jaffle_shop_dbt
+    adapter: dbt
+    path: fixtures/jaffle_shop_dbt/manifest.json
+    modeling_profile: hybrid_obt
+    tables:
+      - table: stg_orders
+        expected_role: fact
+        expected_role_detail: staging
+      - table: stg_customers
+        expected_role: dimension
+        expected_role_detail: staging
+      - table: dim_customers
+        expected_role: dimension
+        expected_role_detail: dimension
+        expected_grain: [customer_id]
+      - table: fct_orders
+        expected_role: fact
+        expected_role_detail: fact
+        expected_grain: [order_id, customer_id]
+
+  - name: hybrid_obt_retail
+    adapter: dbt
+    path: fixtures/hybrid_obt_retail/manifest.json
+    modeling_profile: hybrid_obt
+    tables:
+      - table: dim_product
+        expected_role: dimension
+        expected_role_detail: dimension
+        expected_grain: [product_id]
+      - table: fct_order_lines
+        expected_role: fact
+        expected_role_detail: fact
+        expected_grain: [order_line_id, order_id, product_id]
+      - table: obt_order_fulfillment_wide
+        expected_role: fact
+        expected_role_detail: obt_wide_table
+
+  - name: dbt_mesh_multi_ver
+    adapter: dbt
+    path: fixtures/dbt_mesh_multi_ver/manifest.json
+    modeling_profile: hybrid_obt
+    expected_invariants:
+      - rule: deprecated_dependency
+        table: fct_billing
+    tables:
+      - table: dim_account_v1
+        expected_role: dimension
+        expected_role_detail: dimension
+        expected_grain: [account_id]
+      - table: fct_billing
+        expected_role: fact
+        expected_role_detail: fact
+        expected_grain: [invoice_id, account_id]
+      - table: v_billing_public
+        expected_role: fact
+        expected_role_detail: view_contract

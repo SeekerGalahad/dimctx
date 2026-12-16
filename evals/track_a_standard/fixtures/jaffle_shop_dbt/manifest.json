@@ -1,0 +1,73 @@
+{
+  "metadata": {
+    "adapter_type": "snowflake",
+    "generated_at": "2026-12-16T00:00:00Z"
+  },
+  "nodes": {
+    "model.jaffle.stg_orders": {
+      "resource_type": "model",
+      "name": "stg_orders",
+      "schema": "staging",
+      "database": "analytics",
+      "original_file_path": "models/staging/stg_orders.sql",
+      "config": { "materialized": "view" },
+      "columns": {
+        "order_id": { "name": "order_id", "data_type": "bigint" },
+        "customer_id": { "name": "customer_id", "data_type": "bigint" },
+        "order_date": { "name": "order_date", "data_type": "date" },
+        "status": { "name": "status", "data_type": "varchar(32)" }
+      },
+      "depends_on": { "nodes": [] }
+    },
+    "model.jaffle.stg_customers": {
+      "resource_type": "model",
+      "name": "stg_customers",
+      "schema": "staging",
+      "database": "analytics",
+      "original_file_path": "models/staging/stg_customers.sql",
+      "config": { "materialized": "view" },
+      "columns": {
+        "customer_id": { "name": "customer_id", "data_type": "bigint" },
+        "first_name": { "name": "first_name", "data_type": "varchar(64)" },
+        "last_name": { "name": "last_name", "data_type": "varchar(64)" }
+      },
+      "depends_on": { "nodes": [] }
+    },
+    "model.jaffle.dim_customers": {
+      "resource_type": "model",
+      "name": "dim_customers",
+      "schema": "marts",
+      "database": "analytics",
+      "original_file_path": "models/marts/dim_customers.sql",
+      "config": { "materialized": "table" },
+      "columns": {
+        "customer_id": { "name": "customer_id", "data_type": "bigint" },
+        "customer_name": { "name": "customer_name", "data_type": "varchar(128)" },
+        "customer_segment": { "name": "customer_segment", "data_type": "varchar(32)" },
+        "region_name": { "name": "region_name", "data_type": "varchar(64)" },
+        "signup_date": { "name": "signup_date", "data_type": "date" },
+        "is_active": { "name": "is_active", "data_type": "boolean" }
+      },
+      "depends_on": { "nodes": ["model.jaffle.stg_customers"] }
+    },
+    "model.jaffle.fct_orders": {
+      "resource_type": "model",
+      "name": "fct_orders",
+      "schema": "marts",
+      "database": "analytics",
+      "original_file_path": "models/marts/fct_orders.sql",
+      "config": { "materialized": "table" },
+      "columns": {
+        "order_id": { "name": "order_id", "data_type": "bigint" },
+        "customer_id": { "name": "customer_id", "data_type": "bigint" },
+        "order_date": { "name": "order_date", "data_type": "date" },
+        "order_qty": { "name": "order_qty", "data_type": "int" },
+        "order_amount": { "name": "order_amount", "data_type": "decimal(18,2)" },
+        "discount_amount": { "name": "discount_amount", "data_type": "decimal(18,2)" },
+        "net_revenue": { "name": "net_revenue", "data_type": "decimal(18,2)" }
+      },
+      "depends_on": { "nodes": ["model.jaffle.stg_orders", "model.jaffle.dim_customers"] }
+    }
+  },
+  "sources": {}
+}

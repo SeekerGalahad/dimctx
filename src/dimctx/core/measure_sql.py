@@ -55,7 +55,7 @@ def _norm_target_dialect(dialect: str) -> str:
 def _transpile_and_verify(sql: str, target_dialect: str) -> Tuple[str, bool, str]:
     """用 sqlglot 转译至目标方言并执行语法自检。"""
     read_d = "mysql"
-    write_d = "mysql" if target_dialect == "doris" else target_dialect
+    write_d = target_dialect
     try:
         out = sqlglot.transpile(sql, read=read_d, write=write_d, pretty=True)[0]
         # 自检：目标方言下可无报错 parse 回 AST

@@ -1,0 +1,47 @@
+description: "Track B: MDOP Non-Standard Industrial Multi-Base Overlay & Tier-1 Invariant Gate"
+gates:
+  min_role_detail_accuracy: 0.85
+  min_grain_iou_pass_rate: 0.80
+  max_obt_false_positive_rate: 0.0
+  min_invariant_recall: 1.0
+  max_forbidden_fp_rate: 0.0
+
+forbidden_fp_substrings:
+  - gear
+
+fixtures:
+  - name: mdop_four_base_overlay
+    adapter: overlay_manifest
+    schema_matrix: fixtures/base_schema_matrix.yaml
+    etl_manifest: fixtures/etl_task_manifest.yaml
+    repo_root: fixtures
+    modeling_profile: hybrid_obt
+    expected_invariants:
+      - rule: etl_writes_view_directly
+        table: mdop_dt_param
+      - rule: test_db_hardcoded
+        table: mdop_dt_param
+      - rule: cross_env_key_model_conflict
+        table: mdop_dt_marking
+    tables:
+      - table: mdop_dt_param
+        expected_role: fact
+        expected_role_detail: obt_wide_table
+      - table: dt_param
+        expected_role: fact
+        expected_role_detail: view_contract
+      - table: mdop_dt_marking
+        expected_role: fact
+        expected_role_detail: audit_trace_fact
+      - table: dt_marking
+        expected_role: fact
+        expected_role_detail: view_contract
+      - table: mdop_dt_material_trace_batch
+        expected_role: fact
+        expected_role_detail: audit_trace_fact
+      - table: dt_material_trace_batch
+        expected_role: fact
+        expected_role_detail: view_contract
+      - table: dt_temp_station
+        expected_role: dimension
+        expected_role_detail: runtime_temp

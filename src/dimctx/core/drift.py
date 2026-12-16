@@ -256,19 +256,34 @@ def check_drift(
     except Exception:
         pass
 
-    # ---------- 可选透传 Tier-1 通用铁律违规 ----------
+    # ---------- 可选透传 Tier-1 通用铁律违规（提取 [ENV/...] 归属以精确支持 --env 过滤） ----------
     if include_invariants:
         for inv in (atlas.get("invariants") or []):
             rule = str(inv.get("rule") or "")
             # 避免与前面已归类的 overlay/key_model 重复
             if rule in ("overlay_schema_conflict", "cross_env_key_model_conflict"):
                 continue
+            ev = str(inv.get("evidence") or "")
+            m_env = re.match(r"^\[([A-Za-z0-9_-]+)/", ev)
+            inv_env = m_env.group(1) if m_env else ""
             _add(
                 rule or "invariant_violation",
                 str(inv.get("level") or "violation"),
                 str(inv.get("table") or ""),
-                str(inv.get("evidence") or ""),
+                ev,
+                target_env=inv_env,
             )
+
+    # ---------- 真源 C 存在但本地清册未登记的线上表 ----------
+    if online_snapshot:
+        for snap_tbl in sorted(online_snapshot.keys()):
+            if snap_tbl not in tables:
+                _add(
+                    "undeclared_active_table",
+                    "warning",
+                    str(snap_tbl),
+                    f"线上快照包含本地清册未登记的表 {snap_tbl}",
+                )
 
     by_kind: Dict[str, int] = {}
     by_level: Dict[str, int] = {}

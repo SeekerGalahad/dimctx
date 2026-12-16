@@ -289,3 +289,47 @@ def test_config_modeling_profile_and_tier1_defaults(tmp_path):
     assert levels["etl_writes_view_directly"] == "violation"
     assert levels["test_db_hardcoded"] == "violation"
     assert levels["cross_env_key_model_conflict"] == "violation"
+
+
+def test_overlay_audit_ignores_sql_comments_and_catches_missing_ddl_file(tmp_path):
+    ddl_dir = tmp_path / "ddl"
+    sql_dir = tmp_path / "sql"
+    ddl_dir.mkdir()
+    sql_dir.mkdir()
+    (ddl_dir / "t.sql").write_text("CREATE TABLE mdop_dt_x (id BIGINT) UNIQUE KEY (id);", encoding="utf-8")
+    (sql_dir / "etl.sql").write_text(textwrap.dedent("""\
+        -- 历史注释：不要 INSERT INTO dt_x，也不要查 mdop_ods_test.raw_x
+        /* INSERT INTO dt_x SELECT * FROM mdop_ods_test.foo; */
+        INSERT INTO mdop_dt_x SELECT id FROM mdop_ods.raw_x;
+    """), encoding="utf-8")
+    m_yaml = tmp_path / "matrix.yaml"
+    m_yaml.write_text(textwrap.dedent("""\
+        bases:
+          XM: {name: XM}
+        core_tables:
+          mdop_dt_x:
+            view: dt_x
+            bases:
+              XM: {ddl: "ddl/t.sql", status: verified_local}
+          mdop_dt_broken:
+            view: dt_broken
+            bases:
+              XM: {ddl: "ddl/does_not_exist.sql", status: verified_local}
+    """), encoding="utf-8")
+    e_yaml = tmp_path / "etl.yaml"
+    e_yaml.write_text(textwrap.dedent("""\
+        tasks:
+          XM:
+            x:
+              target_physical: mdop_dt_x
+              active: "sql/etl.sql"
+    """), encoding="utf-8")
+
+    atlas = OverlayManifestAdapter(str(m_yaml), str(e_yaml), repo_root=str(tmp_path)).load()
+    # 注释中的 INSERT INTO dt_x / mdop_ods_test 不应误报
+    assert atlas["invariants"] == []
+    # 现役 ETL FROM/JOIN 血缘边应被正确提取
+    assert any(e["from"] == "raw_x" and e["to"] == "mdop_dt_x" for e in atlas["lineage"]["table_edges"])
+    # 清册指向不存在的本地 DDL 文件时，应强制标记 missing_ddl_file 并进入 missing_envs
+    assert atlas["tables"]["mdop_dt_broken"]["overlays"]["XM"]["status"] == "missing_ddl_file"
+    assert "XM" in atlas["tables"]["mdop_dt_broken"]["overlay_diff"]["missing_envs"]

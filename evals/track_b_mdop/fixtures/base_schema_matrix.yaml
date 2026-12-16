@@ -1,0 +1,33 @@
+version: "2026-12-16"
+bases:
+  XM: {name: 厦门基地}
+  CQ: {name: 重庆基地}
+  HZ: {name: 湖州基地}
+  ATS: {name: ATS基地}
+
+core_tables:
+  mdop_dt_param:
+    view: dt_param
+    notes: "gear 字段为数据侧先行新增，消费方尚未上线，禁止误报"
+    bases:
+      XM: {ddl: "ddl/xm_param.sql", status: verified_local}
+      CQ: {ddl: "ddl/cq_param.sql", status: verified_local}
+      HZ: {ddl: null, status: missing_pending_online_collect}
+      ATS: {ddl: null, status: missing_pending_online_collect}
+
+  mdop_dt_marking:
+    view: dt_marking
+    bases:
+      XM: {ddl: "ddl/xm_marking.sql", status: verified_local}
+      CQ: {ddl: "ddl/cq_marking.sql", status: verified_local}
+
+  mdop_dt_material_trace_batch:
+    view: dt_material_trace_batch
+    bases:
+      XM: {ddl: "ddl/xm_trace.sql", status: verified_local}
+
+auxiliary_objects:
+  dt_temp_station:
+    layer: runtime_temp_table
+    xm_ddl: "ddl/xm_temp.sql"
+    notes: "运行时临时缓存表"

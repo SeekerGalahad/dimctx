@@ -22,3 +22,5 @@ jobs:
         run: uv pip install --system -e ".[dev]"
       - name: Test
         run: python -m pytest tests/ -q
+      - name: Dual-Track Blind Evals (Anti-Overfitting Gate)
+        run: python -m evals.runner --track all

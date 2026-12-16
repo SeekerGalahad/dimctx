@@ -1,0 +1,25 @@
+CREATE TABLE mdop_dt_param (
+    batch_no VARCHAR(64),
+    cell_barcode VARCHAR(64),
+    base_code VARCHAR(16),
+    factory_code VARCHAR(32),
+    workshop_code VARCHAR(32),
+    line_code VARCHAR(32),
+    station_code VARCHAR(32),
+    process_code VARCHAR(32),
+    equipment_code VARCHAR(32),
+    product_code VARCHAR(64),
+    product_name VARCHAR(128),
+    material_code VARCHAR(64),
+    supplier_code VARCHAR(64),
+    work_order_no VARCHAR(64),
+    param_code VARCHAR(64),
+    param_name VARCHAR(128),
+    param_value DECIMAL(18, 4),
+    upper_limit DECIMAL(18, 4),
+    lower_limit DECIMAL(18, 4),
+    qty INT,
+    is_ok TINYINT,
+    create_time DATETIME
+) UNIQUE KEY (batch_no, cell_barcode, param_code)
+DISTRIBUTED BY HASH(batch_no) BUCKETS 16;

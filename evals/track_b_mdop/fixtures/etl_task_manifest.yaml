@@ -1,0 +1,6 @@
+tasks:
+  XM:
+    param:
+      target_physical: mdop_dt_param
+      engine: doris_sql
+      active: "sql/xm_ipqc_etl.sql"

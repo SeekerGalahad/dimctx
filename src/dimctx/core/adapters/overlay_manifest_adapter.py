@@ -33,11 +33,29 @@ _INSERT_TARGET_RE = re.compile(
     r"\bINSERT\s+(?:INTO|OVERWRITE\s+TABLE|OVERWRITE)\s+(?:TABLE\s+)?(?:`?([A-Za-z_][\w]*)`?\.)?`?([A-Za-z_][\w]*)`?",
     re.I,
 )
+_FROM_JOIN_RE = re.compile(
+    r"\b(?:FROM|JOIN)\s+(?:`?([A-Za-z_][\w]*)`?\.)?`?([A-Za-z_][\w]*)`?",
+    re.I,
+)
 _TEST_DB_RE = re.compile(
     r"\b((?:[A-Za-z_][\w]*_test|testdb|dev_[A-Za-z_][\w]*))\s*\.\s*`?([A-Za-z_][\w]*)`?",
     re.I,
 )
 _CONFLICT_KEY_MODEL_RE = re.compile(r"\b(UNIQUE|DUPLICATE|AGGREGATE|PRIMARY)\b", re.I)
+_SQL_COMMENT_OR_STR_RE = re.compile(
+    r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|--[^\n]*|/\*.*?\*/",
+    re.S,
+)
+
+
+def _strip_sql_comments(sql: str) -> str:
+    """剥离 -- 行注释与 /* ... */ 块注释（保留字符串字面量），防止注释中的历史 SQL 触发误报。"""
+    def _repl(m: re.Match) -> str:
+        tok = m.group(0)
+        if tok.startswith(("--", "/*")):
+            return " "
+        return tok
+    return _SQL_COMMENT_OR_STR_RE.sub(_repl, sql)
 
 
 def _resolve_repo_root(manifest_path: str, explicit_root: str = "") -> str:
@@ -181,6 +199,11 @@ class OverlayManifestAdapter:
                         parsed_meta_by_env[env_id] = ddl_meta
 
                 decl_cols = ov_spec.get("cols")
+                if ddl_rel and not ddl_abs:
+                    ov_status = "missing_ddl_file"
+                    meta.warnings.append(f"{tbl_name}[{env_id}]: 清册指向的 DDL 文件不存在: {ddl_rel}")
+                else:
+                    ov_status = str(ov_spec.get("status") or ("verified_local" if cols else "missing"))
                 ov = OverlayVariant(
                     env=env_id,
                     ddl_path=ddl_rel,
@@ -189,7 +212,7 @@ class OverlayManifestAdapter:
                     key_model=str(ov_spec.get("key_model") or ddl_meta.get("model") or ""),
                     key_cols=[str(k) for k in (ov_spec.get("key_cols") or ddl_meta.get("keys") or [])],
                     buckets=ov_spec.get("buckets") if isinstance(ov_spec.get("buckets"), int) else None,
-                    status=str(ov_spec.get("status") or ("verified_local" if cols else "missing")),
+                    status=ov_status,
                     notes=str(ov_spec.get("notes") or ""),
                 )
                 overlays[env_id] = ov
@@ -454,13 +477,14 @@ class OverlayManifestAdapter:
                     if "_test" in gs.lower() or "测试库" in gs:
                         _add_inv("test_db_hardcoded", target_phys, f"[{env_id}/{domain}] {gs}")
 
-                # 2) 对本地存在的现役 SQL 文件做实际静态扫描
+                # 2) 对本地存在的现役 SQL 文件做实际静态扫描（先剥离注释，防止注释误报）
+                seen_edges: Set[Tuple[str, str]] = set()
                 for rel_p in paths:
                     abs_p = _resolve_path(self.repo_root, rel_p)
                     if not abs_p or not abs_p.endswith(".sql"):
                         continue
                     with open(abs_p, encoding="utf-8", errors="ignore") as f:
-                        sql_text = f.read()
+                        sql_text = _strip_sql_comments(f.read())
 
                     for m in _INSERT_TARGET_RE.finditer(sql_text):
                         dst = (m.group(2) or "").lower()
@@ -476,5 +500,14 @@ class OverlayManifestAdapter:
                             target_phys,
                             f"[{env_id}/{domain}] {rel_p} 硬编码测试库引用 {m.group(1)}.{m.group(2)}",
                         )
+                    if target_phys:
+                        for m in _FROM_JOIN_RE.finditer(sql_text):
+                            src_tbl = (m.group(2) or "").strip()
+                            if not src_tbl or src_tbl.lower() in {"select", "dual", "lateral"} or src_tbl.lower() == target_phys.lower():
+                                continue
+                            ekey = (src_tbl, target_phys)
+                            if ekey not in seen_edges:
+                                seen_edges.add(ekey)
+                                edges.append({"from": src_tbl, "to": target_phys, "methods": ["active_etl_sql"]})
 
         return active_tasks, invariants, edges

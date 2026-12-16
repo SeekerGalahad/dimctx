@@ -1,0 +1,77 @@
+{
+  "metadata": {
+    "adapter_type": "duckdb",
+    "generated_at": "2026-12-16T00:00:00Z"
+  },
+  "nodes": {
+    "model.retail.dim_product": {
+      "resource_type": "model",
+      "name": "dim_product",
+      "schema": "core",
+      "database": "retail",
+      "original_file_path": "models/core/dim_product.sql",
+      "config": { "materialized": "table" },
+      "columns": {
+        "product_id": { "name": "product_id", "data_type": "bigint" },
+        "product_sku": { "name": "product_sku", "data_type": "varchar(64)" },
+        "product_name": { "name": "product_name", "data_type": "varchar(128)" },
+        "brand_name": { "name": "brand_name", "data_type": "varchar(64)" },
+        "category_name": { "name": "category_name", "data_type": "varchar(64)" },
+        "status": { "name": "status", "data_type": "varchar(16)" }
+      },
+      "depends_on": { "nodes": [] }
+    },
+    "model.retail.fct_order_lines": {
+      "resource_type": "model",
+      "name": "fct_order_lines",
+      "schema": "core",
+      "database": "retail",
+      "original_file_path": "models/core/fct_order_lines.sql",
+      "config": { "materialized": "table" },
+      "columns": {
+        "order_line_id": { "name": "order_line_id", "data_type": "bigint" },
+        "order_id": { "name": "order_id", "data_type": "bigint" },
+        "product_id": { "name": "product_id", "data_type": "bigint" },
+        "order_date": { "name": "order_date", "data_type": "date" },
+        "qty": { "name": "qty", "data_type": "int" },
+        "gross_amount": { "name": "gross_amount", "data_type": "decimal(18,2)" },
+        "cost_amount": { "name": "cost_amount", "data_type": "decimal(18,2)" }
+      },
+      "depends_on": { "nodes": ["model.retail.dim_product"] }
+    },
+    "model.retail.obt_order_fulfillment_wide": {
+      "resource_type": "model",
+      "name": "obt_order_fulfillment_wide",
+      "schema": "gold",
+      "database": "retail",
+      "original_file_path": "models/gold/obt_order_fulfillment_wide.sql",
+      "config": { "materialized": "table" },
+      "columns": {
+        "order_line_id": { "name": "order_line_id", "data_type": "bigint" },
+        "order_id": { "name": "order_id", "data_type": "bigint" },
+        "order_date": { "name": "order_date", "data_type": "date" },
+        "customer_id": { "name": "customer_id", "data_type": "bigint" },
+        "customer_name": { "name": "customer_name", "data_type": "varchar(128)" },
+        "customer_tier": { "name": "customer_tier", "data_type": "varchar(32)" },
+        "product_id": { "name": "product_id", "data_type": "bigint" },
+        "product_sku": { "name": "product_sku", "data_type": "varchar(64)" },
+        "product_name": { "name": "product_name", "data_type": "varchar(128)" },
+        "brand_name": { "name": "brand_name", "data_type": "varchar(64)" },
+        "category_name": { "name": "category_name", "data_type": "varchar(64)" },
+        "warehouse_code": { "name": "warehouse_code", "data_type": "varchar(32)" },
+        "region_name": { "name": "region_name", "data_type": "varchar(64)" },
+        "channel_name": { "name": "channel_name", "data_type": "varchar(64)" },
+        "carrier_name": { "name": "carrier_name", "data_type": "varchar(64)" },
+        "qty": { "name": "qty", "data_type": "int" },
+        "gross_amount": { "name": "gross_amount", "data_type": "decimal(18,2)" },
+        "discount_amount": { "name": "discount_amount", "data_type": "decimal(18,2)" },
+        "shipping_cost": { "name": "shipping_cost", "data_type": "decimal(18,2)" },
+        "tax_amount": { "name": "tax_amount", "data_type": "decimal(18,2)" },
+        "net_revenue": { "name": "net_revenue", "data_type": "decimal(18,2)" },
+        "fulfillment_status": { "name": "fulfillment_status", "data_type": "varchar(32)" }
+      },
+      "depends_on": { "nodes": ["model.retail.fct_order_lines", "model.retail.dim_product"] }
+    }
+  },
+  "sources": {}
+}
