@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.8.0] — 2026-12-16
+
+完成 Kimball 项目群向 `dimctx` 唯一主干的收口重构（Phase 1–3），升级为**多环境 Overlay + Hybrid OBT / View-Contract + dbt Mesh + 零额外 YAML 漂移 + 多方言 ABC SQL + 双轨盲测门禁**。
+
+### 新增
+- **多环境 Overlay 与零依赖 YAML**：
+  - `core/yaml_lite.py`：零外部依赖 YAML 安全子集解析器（装有 PyYAML 时自动优先）。
+  - `core/adapters/overlay_manifest_adapter.py`：第 4 种官方适配器 `overlay_manifest`，原生消费 MDOP `base_schema_matrix.yaml` + `etl_task_manifest.yaml` 及通用 `.dimctx/overlays.yaml`，彻底消除多基地同名表静默覆盖与旧表劫持视图；自动计算 `overlay_diff`、`contract_binding`（显式豁免 `forward_compat_cols` 如 `gear`），并在剥离 SQL 注释后审计现役 ETL Tier-1 铁律（直写视图、硬编码测试库）与 `FROM/JOIN` 血缘边。
+  - MCP 工具 `compare_overlays(table="", envs=None)`。
+- **2026 模型分类与 dbt Mesh**：
+  - `core/detector.py`：在保持经典 `role`（`fact`/`dimension`）100% 向后兼容前提下，新增 `role_detail`（`obt_wide_table` / `view_contract` / `audit_trace_fact` / `staging` / `runtime_temp` / `fact` / `dimension`），修复追溯/打标事件事实误判，完全基于结构特征识别 OBT 无硬编码表名。
+  - `core/adapters/dbt_adapter.py`：提取 `dbt_mesh`（`contract_enforced`、`access`、`group`、`version`、`latest_version`、`deprecation_date`），自动检出 `deprecated_dependency`。
+  - `core/config.py`：新增 `modeling_profile`（`hybrid_obt` / `pure_kimball` / `medallion`）、`manifest` 配置与 Tier-1 通用铁律默认级别。
+- **零额外 YAML 漂移引擎、多方言 ABC SQL 与统一 CLI**：
+  - `core/drift.py` + MCP `check_drift` + CLI `dimctx drift`：三向对拍（清册/契约 × 本地 DDL/ETL AST × 可选线上快照），覆盖 5 类漂移，支持 Markdown / JSON / SARIF 2.1.0 输出与 CI 非零退出码。
+  - `core/measure_sql.py` + MCP `generate_abc_profile_sql` + CLI `dimctx measure`：直读 Atlas IR 生成多方言 A/B/C 只读探查 SQL（原生 `doris` / `duckdb` / `snowflake` / `bigquery` / `postgres` / `clickhouse`），100% 经 `sqlglot` 解析自检；C 法采用三级回落公共业务键并自动排除待比对维度列，无公共键优雅跳过。
+  - `cli.py`：统一 CLI 入口（无参数或 `serve` 保持 MCP stdio 兼容）。
+- **双轨独立盲测与 CI 反过拟合门禁**：
+  - `evals/`：`track_a_standard`（dbt Star Schema + Hybrid OBT + dbt Mesh）与 `track_b_mdop`（脱敏四基地 Overlay + Tier-1 铁律）独立计分、禁止合并平均，并接入 `.github/workflows/ci.yml`。
+
+### 测试与验证
+- `pytest -q`：**60 passed, 20 skipped**（原 48 条零回归 + 12 组 Phase 1–3 与对抗性审查回归测试）。
+- `python -m evals.runner --track all`：Track A 10 表 100% 达标、Track B 7 表 100% 达标（`OVERALL: PASS`）。
+
 ## [0.6.0] — 2026-12-16
 
 解除对私有 `00_工程表图谱.json` 的强绑定，引入 **SQLGlot 多方言 AST 解析器 + 多源元数据适配器层（`legacy_json` / `dbt` / `sql_dir`）+ 磁盘指纹缓存**，实现 dbt 与纯 SQL 目录的零配置开箱即用。

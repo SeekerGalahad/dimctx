@@ -1,8 +1,8 @@
 # STATE — dimctx
 
-- 状态：✅ **0.1.0–0.6.0 已就绪**（AGPL-3.0-or-later，0.6.0 本地已验证待发布）；**十一个工具**；mcp 1.x / 2.x 双代兼容；支持 `legacy_json` / `dbt` / `sql_dir` 三源自动发现
+- 状态：✅ **0.1.0–0.8.0 已就绪**（AGPL-3.0-or-later，0.8.0 本地已验证并打标待推送）；**十四个 MCP 工具 + 统一 CLI（`drift`/`measure`/`serve`）**；mcp 1.x / 2.x 双代兼容；支持 `overlay_manifest` / `dbt` / `sql_dir` / `legacy_json` 四源自动发现；内置双轨盲测 CI 门禁
 - 包名：**dimctx**（dimensional modeling context provider）
-- 数据边界：语料零分发（`DIMCTX_CANON_DIR` / `DIMCTX_ANALYSIS_DIR` 用户自备，可多目录）、无网络出口、无遥测、不做托管
+- 数据边界：语料零分发（`DIMCTX_CANON_DIR` / `DIMCTX_ANALYSIS_DIR` 用户自备，可多目录）、无网络出口、无遥测、不做托管、零额外运行依赖
 
 ## 版本
 
@@ -18,6 +18,8 @@
 | 0.5.1 | 2026-12-01 | 修复 `zone.py` 过滤历史 `DT 对外视图层→DT 结果表` 切表边、`detector.py` `AUDIT_TIME` 补 `created_time/updated_time`、`tools.py` 支持内联 `CREATE VIEW` 列解析及 `declaration_set` 保留 `zone` 与工作台扩展行；新增 `core/config.py` 可配置规则级别（`.dimctx/config.yaml` / `DIMCTX_CONFIG`）并修复多批号血缘/桥接事实表误判为 `dimension` 的盲区；明确 `dt_*` 视图代理 vs 直用 `dt_*` 结果表属可选约定非硬性约束 |
 | 0.5.2 | 2026-12-02 | 对抗审计全量修复：`profiler.py` `ct` 词边界防 `product`/`defect`/`fact`/`select` 误判度量；`detector.py` 排除 `batch_log_id`/`id` 误触发双批次桥接并补 `updated_time` 至 `detect_scd`；`zone.py` `effective_zone` 优先级重排（`is_view`→临时→DIM→ADS）、跳过视图逆边检查、修 `and/or` 优先级；`complexity.py` 括号栈深度与 CTE/简单 `CASE col WHEN`/字符串字面量处理；`tools.py` 多表 `.sql` 按表名精确切片、注释前缀与分号结尾解析、`project_summary` 排除视图物理计数、`check_conformed_facts` `None==""` 一致性比较与 `\r\n` 清理 |
 | 0.6.0 | 2026-12-16 | 引入 `sqlglot` 多方言 AST 解析器（`core/sql_parser.py`）与三源适配器层（`legacy_json` / `dbt` / `sql_dir`）+ 磁盘指纹缓存（`.dimctx/cache`）；`.dimctx/config.yaml` 扩展方言/目录/分层映射；总线矩阵泛化支持非 legacy 工程；`project_summary` 与 `corpus_status` 透出 `adapter` 元信息 |
+| 0.7.0 | 2026-12-16 | 新增 `OverlayManifestAdapter` + `yaml_lite`（零额外依赖）、`compare_overlays` 第 12 工具、`role_detail`（Hybrid OBT / View-Contract / 追溯事件事实 / Staging / 临时表）与 `dbt_mesh` 元数据提取 + Tier-1 通用铁律 |
+| 0.8.0 | 2026-12-16 | 收编零额外 YAML 三向漂移引擎（`core/drift.py` + `check_drift` / `dimctx drift`）与多方言 ABC 值域画像 SQL（`core/measure_sql.py` + `generate_abc_profile_sql` / `dimctx measure`）、统一 CLI 入口（`cli.py`）、双轨盲测框架（`evals/` Track A + Track B）与 CI 反过拟合门禁；对抗性审查 5 项修复全部收口 |
 
 ## 判据实绩（先登记后执行）
 
