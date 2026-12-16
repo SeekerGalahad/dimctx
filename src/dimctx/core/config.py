@@ -27,18 +27,28 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 VALID_LEVELS = {"violation", "warning", "info", "ignore"}
+VALID_PROFILES = {"hybrid_obt", "pure_kimball", "medallion"}
 
-# 软约束默认级别：命名/风格/未分层等工程约定默认 warning，结构性问题默认 violation
+# Tier-1 通用铁律默认 violation；Tier-2 风格约定默认 warning
 DEFAULT_RULE_LEVELS: Dict[str, str] = {
+    # Tier-1 Universal Invariants
+    "etl_writes_view_directly": "violation",
+    "test_db_hardcoded": "violation",
+    "cross_env_key_model_conflict": "violation",
+    "view_contract_break": "violation",
+    "conformed_dim_type_conflict": "violation",
     "temp_in_solid": "violation",
     "shadow_in_solid": "violation",
     "dim_fact_role": "violation",
-    "naming_misalignment": "warning",
     "ods_no_partition": "violation",
+    # Tier-2 Profile / Soft conventions
+    "naming_misalignment": "warning",
     "ods_dict_no_partition": "warning",
     "dws_auxiliary": "warning",
     "dws_detail_misaligned": "warning",
     "non_modeling_zone": "warning",
+    "overlay_schema_conflict": "warning",
+    "deprecated_dependency": "warning",
 }
 
 _RULE_CACHE: Optional[Tuple[str, float, Dict[str, str]]] = None
@@ -70,6 +80,8 @@ def _parse_config_yaml(path: str) -> Dict[str, Any]:
     cfg: Dict[str, Any] = {
         "dialect": "",
         "source": "",
+        "modeling_profile": "hybrid_obt",
+        "manifest": {},
         "include": [],
         "exclude": [],
         "layer_mapping": {},
@@ -97,6 +109,10 @@ def _parse_config_yaml(path: str) -> Dict[str, Any]:
                     section = ""
                     if key in ("dialect", "source"):
                         cfg[key] = _unquote(val)
+                    elif key == "modeling_profile":
+                        pv = _unquote(val).lower()
+                        if pv in VALID_PROFILES:
+                            cfg["modeling_profile"] = pv
                 else:
                     section = key
                 continue
@@ -106,6 +122,10 @@ def _parse_config_yaml(path: str) -> Dict[str, Any]:
                 m = re.match(r"^\s+([A-Za-z_][\w]*):\s*\"?([A-Za-z_]+)\"?\s*(?:#.*)?$", line)
                 if m and m.group(2).lower() in VALID_LEVELS:
                     cfg["rules"][m.group(1)] = m.group(2).lower()
+            elif section == "manifest":
+                m = re.match(r"^\s+([A-Za-z_][\w]*):\s+(.+?)\s*(?:#.*)?$", line)
+                if m:
+                    cfg["manifest"][m.group(1)] = _unquote(m.group(2))
             elif section in ("include", "exclude", "extra_dim_words"):
                 m = re.match(r"^\s+-\s+(.+?)\s*(?:#.*)?$", line)
                 if m:

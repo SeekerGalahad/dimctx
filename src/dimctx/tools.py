@@ -69,6 +69,7 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
     atlas = _atlas()
     columns: Dict[str, Dict] = {}
     meta: Dict = {}
+    entry: Dict[str, Any] = {}
     name = table
 
     if atlas and table and table in atlas["tables"]:
@@ -94,12 +95,23 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
         if re.match(r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\b", stmt, re.I):
             meta["is_view"] = True
     if not columns:
-        return {"role": "unknown", "grain": [], "scd_hint": "",
+        return {"role": "unknown", "role_detail": "unknown", "grain": [], "scd_hint": "",
                 "bus_matrix_cell": "", "canon_refs": [], "confidence": 0.0,
                 "signals": ["未找到表（既非图谱表也无 DDL）"]}
 
+    proj_cfg = config_mod.load_project_config(_atlas_path())
+    modeling_profile = (
+        ((atlas or {}).get("_meta") or {}).get("modeling_profile")
+        or proj_cfg.get("modeling_profile")
+        or "hybrid_obt"
+    )
     p = profiler.profile_table(name, columns)
-    role = detector.classify_role(p)
+    role = detector.classify_role(
+        p,
+        layer=meta.get("layer") or "",
+        is_view=bool(meta.get("is_view")),
+        modeling_profile=modeling_profile,
+    )
     grain = detector.guess_grain(p, role["role"])
     scd = detector.detect_scd(p, columns, role["role"])
     upsert = (detector.upsert_risk(p, meta.get("model"), meta.get("keys"), meta.get("partition"),
@@ -124,12 +136,17 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
         refs = [h["url"] or h["title"] for h in idx.search(q, 3)]
 
     conf = min(1.0, abs(role["fact_score"] - role["dim_score"]) / 4.0)
-    out = {"role": role["role"], "grain": grain,
-           "grain_note": "grain 是由前导键列推断的列级粒度键候选。原典要求粒度以业务术语声明"
-                         "（「一行代表…」）——列出键列或维度清单不等于声明了粒度。",
-           "scd_hint": scd.get("scd", ""), "scd_why": scd.get("why", ""),
-           "bus_matrix_cell": cell,
-           "canon_refs": refs, "confidence": round(conf, 2)}
+    out: Dict[str, Any] = {
+        "role": role["role"],
+        "role_detail": role.get("role_detail", role["role"]),
+        "modeling_profile": modeling_profile,
+        "grain": grain,
+        "grain_note": "grain 是由前导键列推断的列级粒度键候选。原典要求粒度以业务术语声明"
+                      "（「一行代表…」）——列出键列或维度清单不等于声明了粒度。",
+        "scd_hint": scd.get("scd", ""), "scd_why": scd.get("why", ""),
+        "bus_matrix_cell": cell,
+        "canon_refs": refs, "confidence": round(conf, 2),
+    }
     signals = list(role.get("signals", []))
     mis = detector.naming_alignment(name, role["role"]) if name and not name.startswith("(") else None
     if mis:
@@ -161,6 +178,19 @@ def analyze_table(table: str = "", ddl: str = "") -> Dict:
         out["is_view"] = True
         out["view_of"] = meta.get("view_of") or ""
         signals.append(f"ℹ 对外查询视图 → {meta.get('view_of') or '物理基表'}")
+    if entry.get("overlay_diff"):
+        out["overlay_diff"] = entry["overlay_diff"]
+    if entry.get("contract_binding"):
+        out["contract_binding"] = entry["contract_binding"]
+    if entry.get("dbt_mesh"):
+        out["dbt_mesh"] = entry["dbt_mesh"]
+    if atlas:
+        tbl_invs = [inv for inv in (atlas.get("invariants") or []) if inv.get("table") == name]
+        if tbl_invs:
+            out["invariants"] = tbl_invs
+            for inv in tbl_invs:
+                if inv.get("level") == "violation":
+                    signals.append(f"⚠ 铁律违规[{inv['rule']}]：{inv['evidence']}")
     for d in zc.get("details") or []:
         if d.get("level") == "violation":
             signals.append(f"⚠ 分区违规：{d['evidence']}")
@@ -305,6 +335,7 @@ def list_tables(layer: str = "", role: str = "") -> Dict:
             "table": name,
             "layer": lay,
             "role": r.get("role", "unknown"),
+            "role_detail": r.get("role_detail", r.get("role", "unknown")),
             "confidence": r.get("confidence", 0.0),
             "verdict": (r.get("upsert_check") or {}).get("verdict", ""),
             "zone_verdict": zc.get("verdict", ""),
@@ -345,6 +376,7 @@ def project_summary(scope: str = "modeling") -> Dict:
     if scope != "all":
         rows = [r for r in rows if any(k in r["layer"] for k in modeling_layers)]
     by_role: Dict[str, int] = {}
+    by_role_detail: Dict[str, int] = {}
     by_layer: Dict[str, Dict[str, int]] = {}
     debt, mis, declared_tables, zone_viols = [], [], [], []
     zone_tiers: Dict[str, int] = {}
@@ -356,6 +388,8 @@ def project_summary(scope: str = "modeling") -> Dict:
             continue
         phys_count += 1
         by_role[r["role"]] = by_role.get(r["role"], 0) + 1
+        rd = r.get("role_detail") or r["role"]
+        by_role_detail[rd] = by_role_detail.get(rd, 0) + 1
         by_layer.setdefault(r["layer"], {}).setdefault(r["role"], 0)
         by_layer[r["layer"]][r["role"]] += 1
         if r["verdict"] == "type_debt_risk":
@@ -370,14 +404,23 @@ def project_summary(scope: str = "modeling") -> Dict:
             zone_tiers[t_lbl] = zone_tiers.get(t_lbl, 0) + 1
     gov = check_governance(decl) if decl else []
     ov = matrix.overview(atlas)
+    invs = list(atlas.get("invariants") or [])
+    envs = list((atlas.get("environments") or {}).keys())
     return {
         "scope": scope,
         "adapter": atlas.get("_meta") or {"adapter_type": "legacy_json"},
-        "counts": {"tables": phys_count, "views": view_count, "by_role": by_role},
+        "environments": envs,
+        "counts": {"tables": phys_count, "views": view_count, "by_role": by_role, "by_role_detail": by_role_detail},
         "by_layer": by_layer,
         "type_debt": {"count": len(debt), "tables": debt},
         "naming_misalignment": {"count": len(mis), "tables": mis},
         "zone_violations": {"count": len(zone_viols), "by_tier": zone_tiers, "tables": zone_viols},
+        "invariants": {
+            "count": len(invs),
+            "by_rule": _count_by(invs, "rule"),
+            "by_level": _count_by(invs, "level"),
+            "items": invs[:50],
+        },
         "declarations": {
             "declared": len(declared_tables),
             "tables": declared_tables,
@@ -630,4 +673,57 @@ def zone_check(table: str = "", ddl: str = "", scope: str = "all") -> Dict:
         "violations": violations[:200],
         "truncated": len(violations) > 200,
         "convention_note": "dt_* 视图代理 vs 直用 dt_* 物理结果表属可选工程约定，非硬性建模约束。",
+    }
+
+
+# ---------- Tool 12：compare_overlays（0.7.0；跨环境/跨基地结构差异与契约对比） ----------
+
+def compare_overlays(table: str = "", envs: Optional[List[str]] = None) -> Dict:
+    """对比多环境/多基地 Overlay 变体：列差异、键模型冲突、缺失基地、forward_compat 豁免与视图契约。"""
+    atlas = _atlas()
+    if not atlas:
+        return {"environments": [], "tables": [], "invariants": [], "note": "图谱未配置（设置 DIMCTX_ATLAS 或 DIMCTX_MANIFEST）"}
+
+    all_envs = list((atlas.get("environments") or {}).keys())
+    env_filter = [e for e in (envs or []) if e]
+    tables_map = atlas.get("tables") or {}
+
+    results: List[Dict[str, Any]] = []
+    for name in sorted(tables_map.keys()):
+        if table and name != table:
+            continue
+        entry = tables_map[name] or {}
+        overlays = entry.get("overlays")
+        if not overlays:
+            continue
+        if env_filter:
+            filtered_ov = {k: v for k, v in overlays.items() if k in env_filter}
+        else:
+            filtered_ov = dict(overlays)
+        summary_envs = {
+            k: {
+                "col_count": v.get("col_count"),
+                "key_model": v.get("key_model"),
+                "status": v.get("status"),
+                "ddl_path": v.get("ddl_path"),
+            }
+            for k, v in filtered_ov.items()
+        }
+        results.append({
+            "table": name,
+            "contract_binding": entry.get("contract_binding") or {},
+            "overlay_diff": entry.get("overlay_diff") or {},
+            "overlays": summary_envs,
+        })
+
+    invs = list(atlas.get("invariants") or [])
+    if table:
+        invs = [i for i in invs if i.get("table") == table]
+
+    return {
+        "environments": env_filter or all_envs,
+        "table_count": len(results),
+        "tables": results,
+        "invariants": invs,
+        "note": "" if results else "当前图谱不含多环境 Overlay 元数据（需通过 DIMCTX_MANIFEST 或 overlays.yaml 加载）。",
     }

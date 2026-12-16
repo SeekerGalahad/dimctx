@@ -175,6 +175,16 @@ def build_server():
         """
         return json.dumps(tools.zone_check(table=table, ddl=ddl, scope=scope), ensure_ascii=False)
 
+    @mcp.tool()
+    def compare_overlays(table: str = "", envs: list = None) -> str:
+        """对比多环境/多基地 Overlay 变体差异（列差异、键模型冲突、缺失环境与数据侧先行列）。
+
+        Args:
+            table: 可选，指定单表；为空时返回全库所有存在多环境 Overlay 的表对比矩阵。
+            envs: 可选，只看指定环境列表（如 ["XM", "CQ"]）。
+        """
+        return json.dumps(tools.compare_overlays(table=table, envs=envs), ensure_ascii=False)
+
     return mcp
 
 

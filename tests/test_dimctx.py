@@ -242,8 +242,9 @@ def test_serverinfo_version_and_tools():
     info, names = asyncio.run(run())
     assert info.name == "dimctx"
     assert info.version == server._version() and info.version, "握手版本号应等于已安装包的元数据版本"
-    assert names == ["analyze_table", "bus_matrix", "check_conformed_facts", "corpus_status", "declaration_get",
-                     "declaration_set", "list_tables", "measure_sql", "project_summary", "search_canon", "zone_check"]
+    assert names == ["analyze_table", "bus_matrix", "check_conformed_facts", "compare_overlays", "corpus_status",
+                     "declaration_get", "declaration_set", "list_tables", "measure_sql", "project_summary",
+                     "search_canon", "zone_check"]
 
 
 # ---------- 0.3.0：SCD 按原典三列签名判定 ----------

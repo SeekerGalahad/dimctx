@@ -21,6 +21,7 @@ from . import config as config_mod
 from .adapters.base import AtlasAdapter
 from .adapters.dbt_adapter import DbtAdapter, resolve_dbt_paths
 from .adapters.legacy_json import LegacyJsonAdapter
+from .adapters.overlay_manifest_adapter import OverlayManifestAdapter
 from .adapters.sql_dir_adapter import SqlDirAdapter, iter_sql_files
 
 try:
@@ -69,11 +70,25 @@ def resolve_adapter(cwd: Optional[str] = None) -> Tuple[Optional[AtlasAdapter], 
     work_dir = os.path.abspath(cwd or os.getcwd())
     proj_cfg = config_mod.load_project_config(work_dir)
     dialect = proj_cfg.get("dialect", "")
+    modeling_profile = proj_cfg.get("modeling_profile", "hybrid_obt")
     layer_mapping = proj_cfg.get("layer_mapping") or {}
     include_globs = proj_cfg.get("include") or []
     exclude_globs = proj_cfg.get("exclude") or []
 
-    # 1) DIMCTX_ATLAS（兼容 JSON 文件，也允许直接传 dbt 目录或 SQL 目录）
+    # 0) DIMCTX_MANIFEST（显式 Overlay 清册，支持 `schema_matrix.yaml` 或 `schema_matrix.yaml:etl_manifest.yaml`）
+    env_manifest = os.environ.get("DIMCTX_MANIFEST", "").strip()
+    if env_manifest:
+        parts = [p.strip() for p in env_manifest.split(os.pathsep) if p.strip()]
+        sm_path = os.path.abspath(parts[0])
+        em_path = os.path.abspath(parts[1]) if len(parts) > 1 else ""
+        if os.path.exists(sm_path):
+            return OverlayManifestAdapter(
+                sm_path, etl_manifest_path=em_path, dialect=dialect or "doris",
+                modeling_profile=modeling_profile, layer_mapping=layer_mapping,
+            ), sm_path
+        return None, None
+
+    # 1) DIMCTX_ATLAS（兼容 JSON 文件、Overlay YAML、dbt 目录或 SQL 目录）
     env_atlas = os.environ.get("DIMCTX_ATLAS", "").strip()
     if env_atlas:
         if not os.path.exists(env_atlas):
@@ -82,6 +97,11 @@ def resolve_adapter(cwd: Optional[str] = None) -> Tuple[Optional[AtlasAdapter], 
         if os.path.isfile(ap):
             if os.path.basename(ap) == "manifest.json":
                 return DbtAdapter(ap, dialect=dialect, layer_mapping=layer_mapping), ap
+            if ap.lower().endswith((".yaml", ".yml")):
+                return OverlayManifestAdapter(
+                    ap, dialect=dialect or "doris", modeling_profile=modeling_profile,
+                    layer_mapping=layer_mapping,
+                ), ap
             return LegacyJsonAdapter(ap, dialect=dialect or "doris"), ap
         if os.path.isdir(ap):
             mp, _ = resolve_dbt_paths(ap)
@@ -109,7 +129,20 @@ def resolve_adapter(cwd: Optional[str] = None) -> Tuple[Optional[AtlasAdapter], 
             exclude_globs=exclude_globs, layer_mapping=layer_mapping,
         ), sp
 
-    # 4) .dimctx/config.yaml 中的 source 字段
+    # 4) .dimctx/config.yaml 中的 manifest 或 source 字段
+    manifest_cfg = proj_cfg.get("manifest") or {}
+    sm_cfg = (manifest_cfg.get("schema_matrix") or "").strip() if isinstance(manifest_cfg, dict) else ""
+    if sm_cfg:
+        sm_cand = sm_cfg if os.path.isabs(sm_cfg) else os.path.join(work_dir, sm_cfg)
+        em_cfg = (manifest_cfg.get("etl_manifest") or "").strip()
+        em_cand = (em_cfg if os.path.isabs(em_cfg) else os.path.join(work_dir, em_cfg)) if em_cfg else ""
+        if os.path.exists(sm_cand):
+            return OverlayManifestAdapter(
+                sm_cand, etl_manifest_path=em_cand, repo_root=work_dir,
+                dialect=dialect or "doris", modeling_profile=modeling_profile,
+                layer_mapping=layer_mapping,
+            ), sm_cand
+
     cfg_src = (proj_cfg.get("source") or "").strip()
     if cfg_src:
         cand = cfg_src if os.path.isabs(cfg_src) else os.path.join(work_dir, cfg_src)
@@ -117,6 +150,11 @@ def resolve_adapter(cwd: Optional[str] = None) -> Tuple[Optional[AtlasAdapter], 
             if os.path.isfile(cand):
                 if os.path.basename(cand) == "manifest.json":
                     return DbtAdapter(cand, dialect=dialect, layer_mapping=layer_mapping), cand
+                if cand.lower().endswith((".yaml", ".yml")):
+                    return OverlayManifestAdapter(
+                        cand, repo_root=work_dir, dialect=dialect or "doris",
+                        modeling_profile=modeling_profile, layer_mapping=layer_mapping,
+                    ), cand
                 return LegacyJsonAdapter(cand, dialect=dialect or "doris"), cand
             mp, _ = resolve_dbt_paths(cand)
             if mp:

@@ -25,12 +25,29 @@ def business_time_cols(p: Dict[str, Any]) -> List[str]:
     return [c for c in p.get("time_cols", []) if not AUDIT_TIME.match(c)]
 
 
-def classify_role(p: Dict[str, Any]) -> Dict[str, Any]:
-    """D1：事实/维度划分（评分制）。返回 {role, fact_score, dim_score, signals}。"""
+_TRACE_EVENT_TABLE_RE = re.compile(r"(?:trace|marking|consum|lineage|audit_log|event_log)", re.I)
+_OBT_NAME_RE = re.compile(r"^(?:obt_|mart_.*_wide|mdop_dt_(?:batch|param|iot_param|ipqc_param|iqc_param|nc)$)", re.I)
+_STAGING_NAME_RE = re.compile(r"^(?:stg_|ods_|src_|raw_)", re.I)
+_TEMP_NAME_RE = re.compile(r"(?:^tmp_|^dt_temp_|_temp\b|_temp_)", re.I)
+
+
+def classify_role(
+    p: Dict[str, Any],
+    *,
+    layer: str = "",
+    is_view: bool = False,
+    modeling_profile: str = "hybrid_obt",
+) -> Dict[str, Any]:
+    """D1：事实/维度划分（评分制）+ 2026 细粒度角色（role_detail）。
+
+    向后兼容保证：`role` 保持经典二元口径（fact / dimension），同时输出 `role_detail`
+    区分 obt_wide_table / view_contract / audit_trace_fact / staging / runtime_temp。
+    """
     signals: List[str] = []
     bt = business_time_cols(p)
     measures = p.get("measure_cols", [])
     batches = p.get("batch_cols", [])
+    tname = (p.get("table") or "").lower()
 
     dim_score = 0.0
     fact_score = 0.0
@@ -59,14 +76,50 @@ def classify_role(p: Dict[str, Any]) -> Dict[str, Any]:
         if len(biz_batches) >= 2 and p["desc_ratio"] < 0.12:
             fact_score += 2.5
             signals.append("多批号血缘/桥接事实")
+
+    # 制造追溯/打标事件事实补偿（Phase 0 判例：mdop_dt_material_trace_batch 与 mdop_dt_marking
+    # 含批次事件与追溯/打标标识但无传统数值度量，避免被纯星型启发式误判为 dimension）
+    is_trace_event = False
+    if batches and _TRACE_EVENT_TABLE_RE.search(tname):
+        is_trace_event = True
+        fact_score += 2.5
+        signals.append("批次追溯/打标事件事实")
+
     if p["numeric_ratio"] >= 0.25:
         fact_score += 0.5
     if p["n_cols"] > 25:
         fact_score += 0.5
 
     role = "fact" if fact_score > dim_score else "dimension"
-    return {"role": role, "fact_score": round(fact_score, 2), "dim_score": round(dim_score, 2),
-            "signals": signals}
+
+    # 细粒度角色 role_detail（面向 2026 Hybrid OBT / View-Contract / Staging 场景）
+    if _TEMP_NAME_RE.search(tname) or "临时" in (layer or ""):
+        role_detail = "runtime_temp"
+    elif is_view and ("视图" in (layer or "") or tname.startswith("dt_")):
+        role_detail = "view_contract"
+    elif _STAGING_NAME_RE.match(tname) or (layer or "") == "ODS 贴源":
+        role_detail = "staging"
+    elif is_trace_event:
+        role_detail = "audit_trace_fact"
+    elif (
+        role == "fact"
+        and modeling_profile != "pure_kimball"
+        and (
+            _OBT_NAME_RE.match(tname)
+            or (p["n_cols"] >= 20 and p["desc_ratio"] >= 0.08 and any(k in (layer or "") for k in ("DT", "DWS", "汇总", "serving")))
+        )
+    ):
+        role_detail = "obt_wide_table"
+    else:
+        role_detail = role
+
+    return {
+        "role": role,
+        "role_detail": role_detail,
+        "fact_score": round(fact_score, 2),
+        "dim_score": round(dim_score, 2),
+        "signals": signals,
+    }
 
 
 # D2 前导键列前缀（M1-r7）：业务键列族 *_code/*_no/*_id + time/batch + 枚举 flag(type/role/...)。

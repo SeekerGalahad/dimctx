@@ -182,6 +182,12 @@ class DbtAdapter:
         cat_nodes = (catalog or {}).get("nodes") or {}
         cat_sources = (catalog or {}).get("sources") or {}
         parent_map: Dict[str, List[str]] = manifest.get("parent_map") or {}
+        if not parent_map:
+            parent_map = {
+                uid: list(((node.get("depends_on") or {}).get("nodes") or []))
+                for uid, node in (manifest.get("nodes") or {}).items()
+                if isinstance(node, dict)
+            }
         keys_by_uid = _extract_unique_keys(manifest)
 
         # 收集所有纳入图谱的 uid（model / seed / snapshot / source；排除 ephemeral）
@@ -295,6 +301,19 @@ class DbtAdapter:
                 layer_mapping=self.layer_mapping,
             )
 
+            # 提取 dbt Mesh 元数据（Model Contracts / Versions / Access / Group / Deprecation）
+            node_cfg = node.get("config") or {}
+            contract_cfg = node_cfg.get("contract") or {}
+            dbt_mesh = {
+                "contract_enforced": bool(contract_cfg.get("enforced")) if isinstance(contract_cfg, dict) else False,
+                "access": str(node.get("access") or node_cfg.get("access") or ""),
+                "group": str(node.get("group") or node_cfg.get("group") or ""),
+                "version": node.get("version"),
+                "latest_version": node.get("latest_version"),
+                "deprecation_date": str(node.get("deprecation_date") or ""),
+                "is_deprecated": bool(node.get("deprecation_date")),
+            }
+
             # 计算上游非 ephemeral 依赖，用于视图 view_of 推导
             real_parents = [
                 uid_to_table_name[p]
@@ -309,7 +328,7 @@ class DbtAdapter:
                 "site": "dbt",
                 "file": rel_path,
                 "layer": layer,
-                "domain": "",
+                "domain": dbt_mesh["group"],
                 "object_type": "VIEW" if is_view else "TABLE",
                 "is_view": is_view,
                 "view_of": view_of,
@@ -321,6 +340,7 @@ class DbtAdapter:
                 "columns": cols,
                 "schema_source": schema_source or "manifest",
                 "dbt_unique_id": uid,
+                "dbt_mesh": dbt_mesh,
             }
 
         # 构建表级血缘边（同时透传 ephemeral 节点的上下游）
@@ -339,19 +359,31 @@ class DbtAdapter:
 
         edges: List[Dict[str, Any]] = []
         seen_edges: Set[Tuple[str, str]] = set()
+        invariants: List[Dict[str, Any]] = []
         for uid, dst in uid_to_table_name.items():
             for src in _resolve_parents(uid):
                 if src == dst or (src, dst) in seen_edges:
                     continue
                 seen_edges.add((src, dst))
                 edges.append({"from": src, "to": dst, "methods": ["sqlglot", "dbt_ref"]})
+                src_mesh = (atlas["tables"].get(src) or {}).get("dbt_mesh") or {}
+                dst_mesh = (atlas["tables"].get(dst) or {}).get("dbt_mesh") or {}
+                if src_mesh.get("is_deprecated") and not dst_mesh.get("is_deprecated"):
+                    invariants.append({
+                        "rule": "deprecated_dependency",
+                        "level": "warning",
+                        "table": dst,
+                        "evidence": f"活跃模型 {dst} 依赖已标记废弃的上游模型 {src}（deprecation_date={src_mesh.get('deprecation_date')}）",
+                    })
 
+        atlas["invariants"] = invariants
         atlas["lineage"]["table_edges"] = edges
         atlas["lineage"]["clean_edges"] = edges
         atlas["stats"] = {
             "tables": len(atlas["tables"]),
             "edges": len(edges),
             "incomplete": len(meta.incomplete_tables),
+            "invariants": len(invariants),
         }
         atlas["_meta"] = meta.to_dict()
         return atlas

@@ -11,11 +11,56 @@ from typing import Any, Dict, List, Optional, Protocol
 
 
 @dataclass
+class OverlayVariant:
+    """单个基地/环境下的物理表变体。"""
+    env: str
+    ddl_path: Optional[str] = None
+    columns: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    col_count: Optional[int] = None
+    key_model: str = ""
+    key_cols: List[str] = field(default_factory=list)
+    buckets: Optional[int] = None
+    status: str = "verified"
+    notes: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "env": self.env,
+            "ddl_path": self.ddl_path,
+            "col_count": self.col_count if self.col_count is not None else len(self.columns),
+            "key_model": self.key_model,
+            "key_cols": list(self.key_cols),
+            "buckets": self.buckets,
+            "status": self.status,
+            "notes": self.notes,
+        }
+
+
+@dataclass
+class ContractBinding:
+    """物理表（写侧）与对外视图/契约（读侧）的显式绑定。"""
+    contract_view: str = ""
+    physical_table: str = ""
+    forward_compat_cols: List[str] = field(default_factory=list)
+    consumer_exceptions: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "contract_view": self.contract_view,
+            "physical_table": self.physical_table,
+            "forward_compat_cols": list(self.forward_compat_cols),
+            "consumer_exceptions": list(self.consumer_exceptions),
+        }
+
+
+@dataclass
 class AtlasMeta:
     """图谱来源与健康度元信息（透出给 project_summary 与 corpus_status）。"""
-    adapter_type: str = "none"       # legacy_json | dbt | sql_dir | none
+    adapter_type: str = "none"       # legacy_json | dbt | sql_dir | overlay_manifest | none
     source_path: str = ""
     dialect: str = ""
+    modeling_profile: str = "hybrid_obt"
+    environments: List[str] = field(default_factory=list)
     catalog_loaded: bool = False
     incomplete_tables: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
@@ -25,6 +70,8 @@ class AtlasMeta:
             "adapter_type": self.adapter_type,
             "source_path": self.source_path,
             "dialect": self.dialect,
+            "modeling_profile": self.modeling_profile,
+            "environments": list(self.environments),
             "catalog_loaded": self.catalog_loaded,
             "incomplete_tables_count": len(self.incomplete_tables),
             "incomplete_tables": self.incomplete_tables[:20],
@@ -51,8 +98,11 @@ def make_empty_atlas(meta: AtlasMeta) -> Dict[str, Any]:
         "generated_at": "",
         "root": meta.source_path,
         "stats": {},
+        "environments": {},
         "tables": {},
         "families": {},
+        "active_etl_tasks": [],
+        "invariants": [],
         "lineage": {
             "edge_stats": {},
             "table_edges": [],
